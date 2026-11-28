@@ -1,0 +1,163 @@
+; boot.z80: the bootstrap, track 0 sector 1 of the CP/M disk. The +3's Loader reads this sector into RAM
+; page 3 at FE00h and, if its bytes sum to 3, enters it at FE10h with pages 4 7 6 3 mapped and the stack at
+; FE00h (the +3 manual, chapter 8 part 26). It's assembled for C000h: the first instructions use only
+; absolute constants, to copy it there out of the way of the system it loads.
+;
+; It reads track 0 sectors 2-9 and track 1 sectors 1-9 into DC00h-FDFFh (the CCP, BDOS and BIOS), copies
+; the CCP and BDOS to page 6 at 8000h for warm boots, and enters the BIOS's cold boot.
+; Speccy-Zone Fern, 28 November 2026.
+
+	ORG	0C000h
+	; the disk specification, for +3DOS: +3 format, single sided, 40 tracks, 9 sectors of 512, two reserved
+	; tracks, 1K blocks, 2 directory blocks, gaps 2Ah and 52h; byte 15 makes the sector sum to 3 (build.py)
+	DEFB	0, 0, 40, 9, 2, 2, 3, 2, 2Ah, 52h, 0, 0, 0, 0, 0, 0
+
+ENTRY:	DI				; at FE10h
+	LD	HL,0FE00h
+	LD	DE,0C000h
+	LD	BC,512
+	LDIR
+	JP	GO
+
+GO:	LD	SP,0C800h
+	LD	A,0Fh			; 1FFD: special mode 4763, motor on
+	LD	BC,1FFDh
+	OUT	(C),A
+	LD	HL,0DC00h
+	LD	DE,0002h		; D = track 0, E = sector 2
+	LD	A,17
+LOAD:	PUSH	AF
+	PUSH	DE
+	CALL	RDSEC
+	POP	DE
+	JR	NZ,FAIL
+	INC	E
+	LD	A,E
+	CP	10
+	JR	C,LOAD1
+	LD	E,1
+	INC	D
+	PUSH	HL
+	PUSH	DE
+	CALL	SEEK
+	POP	DE
+	POP	HL
+LOAD1:	POP	AF
+	DEC	A
+	JR	NZ,LOAD
+	LD	HL,0DC00h		; the CCP and BDOS to page 6, for warm boots
+	LD	DE,08000h
+	LD	BC,1600h
+	LDIR
+	JP	0F200h
+
+FAIL:	LD	A,2			; a red border, for ever
+	OUT	(0FEh),A
+	JR	FAIL
+
+; D = track (the head is there), E = sector, HL = where: read it, HL past it; Z if it worked
+RDSEC:	LD	B,10
+RS1:	PUSH	BC
+	PUSH	HL
+	LD	A,46h
+	CALL	OUT1
+	XOR	A
+	CALL	OUT1
+	LD	A,D
+	CALL	OUT1
+	XOR	A
+	CALL	OUT1
+	LD	A,E
+	CALL	OUT1
+	LD	A,2
+	CALL	OUT1
+	LD	A,E
+	CALL	OUT1
+	LD	A,2Ah
+	CALL	OUT1
+	LD	A,0FFh
+	CALL	OUT1
+	LD	BC,2FFDh
+RS2:	IN	A,(C)
+	JP	P,RS2
+	AND	20h
+	JR	Z,RS3
+	LD	B,3Fh
+	IN	A,(C)
+	LD	(HL),A
+	INC	HL
+	LD	B,2Fh
+	JR	RS2
+RS3:	CALL	GETRES
+	POP	BC			; HL as it was before the read, in BC
+	LD	A,(ST0)
+	AND	0C0h
+	JR	Z,RSOK
+	CP	40h
+	JR	NZ,RSBAD
+	LD	A,(ST1)
+	CP	80h
+	JR	Z,RSOK
+RSBAD:	LD	H,B			; again, from the start
+	LD	L,C
+	POP	BC
+	DJNZ	RS1
+	OR	1
+	RET
+RSOK:	POP	BC
+	XOR	A
+	RET
+
+; A = a command byte, sent when the controller asks
+OUT1:	PUSH	BC
+	PUSH	AF
+	LD	BC,2FFDh
+O1:	IN	A,(C)
+	AND	0C0h
+	CP	80h
+	JR	NZ,O1
+	POP	AF
+	LD	B,3Fh
+	OUT	(C),A
+	POP	BC
+	RET
+
+; the result phase: ST0 and ST1 kept
+GETRES:	PUSH	DE			; the caller's track and sector kept
+	LD	DE,ST0
+	LD	BC,2FFDh
+R1:	IN	A,(C)
+	JP	P,R1
+	AND	50h
+	CP	50h
+	JR	NZ,R2
+	LD	B,3Fh
+	IN	A,(C)
+	LD	(DE),A
+	INC	DE
+	LD	B,2Fh
+	JR	R1
+R2:	POP	DE
+	RET
+
+; D = the track: seek, and sense until the seek on unit 0 ends
+SEEK:	LD	A,0Fh
+	CALL	OUT1
+	XOR	A
+	CALL	OUT1
+	LD	A,D
+	CALL	OUT1
+SK1:	LD	A,08h
+	CALL	OUT1
+	CALL	GETRES
+	LD	A,(ST0)
+	CP	80h
+	JR	Z,SK1
+	AND	23h
+	CP	20h
+	JR	NZ,SK1
+	RET
+
+ST0:	DEFB	0
+ST1:	DEFB	0
+	DEFS	6

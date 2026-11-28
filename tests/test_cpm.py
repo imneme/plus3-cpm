@@ -1,0 +1,85 @@
+"""The CP/M 2.2 disk for the Spectrum +3: what it's made of, and (on omse-ai's +3, when it's found) what it does.
+
+    python3 -m unittest discover -s tests      from the repository's root
+
+The first tests need only Python: DR's CCP source assembled by tools/asm8080.py must be the CCP Digital
+Research shipped (the image inside dr/MOVCPM.COM), byte for byte but for its serial number. The rest boot the
+disk on omse-ai's +3 (https://github.com/imneme/omse-ai, its `next` branch for now; see tests/cpmrun.py) and
+use it as a person would: DIR, STAT, PIP, and ASM, LOAD and HELLO.
+"""
+import sys
+import unittest
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(ROOT))
+sys.path.insert(0, str(ROOT / 'tools'))
+sys.path.insert(0, str(ROOT / 'tests'))
+import asm8080      # noqa: E402
+import build        # noqa: E402
+import cpmrun       # noqa: E402
+
+
+class Assembled(unittest.TestCase):
+    def test_the_ccp_is_drs_shipped_ccp(self):
+        _, mem = asm8080.assemble((ROOT / 'dr' / 'OS2CCP.ASM').read_text(encoding='latin-1'))
+        mine = bytes(mem.get(a, 0) for a in range(0x800))
+        shipped = (ROOT / 'dr' / 'MOVCPM.COM').read_bytes()[0x900:0x1100]   # the CCP, assembled at 0
+        serial = mine.find(b'USER') + 4                                       # the 6-byte serial follows
+        differ = [a for a in range(0x7C0) if mine[a] != shipped[a]]
+        self.assertTrue(all(serial <= a < serial + 6 for a in differ), [hex(a) for a in differ])
+
+    def test_the_bdos_puts_the_bios_at_f200h(self):
+        a, _ = asm8080.assemble((ROOT / 'dr' / 'OS3BDOS.ASM').read_text(encoding='latin-1'), 0xDC00)
+        self.assertEqual(a.symbols['BIOS'], 0xF200)
+
+
+def have_plus3():
+    if cpmrun.Speccy is None:
+        return False
+    import speccy
+    return '+3' in getattr(speccy, 'MODELS', ())
+
+
+@unittest.skipUnless(have_plus3(), "needs omse-ai with its +3 (set OMSE_AI to a checkout of its next branch)")
+class OnAPlus3(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        d, _ = build.disk()
+        cls.zx = cpmrun.boot(d.to_edsk())
+
+    def until(self, tail, most=800):
+        for _ in range(most):
+            self.zx.run(25)
+            if cpmrun.screen(self.zx).rstrip().endswith(tail):
+                return
+        self.fail(f'never got to {tail!r}:\n{cpmrun.screen(self.zx)}')
+
+    def run_command(self, text):
+        cpmrun.type_line(self.zx, text)
+        self.until('A>#')
+        return cpmrun.screen(self.zx)
+
+    def test_1_boots_to_a_prompt(self):
+        s = cpmrun.screen(self.zx)
+        self.assertIn('CP/M 2.2', s)
+        self.assertTrue(s.rstrip().endswith('A>#'), s)
+
+    def test_2_dir_and_stat(self):
+        s = self.run_command('dir')
+        for name in ('ASM      COM', 'PIP      COM', 'HELLO    ASM'):
+            self.assertIn(name, s)
+        self.assertIn('A: R/W, Space: 128k', self.run_command('stat'))
+
+    def test_3_assemble_load_and_run(self):
+        self.run_command('asm hello')
+        self.run_command('load hello')
+        self.assertIn('Hello from CP/M on the Spectrum +3!', self.run_command('hello'))
+
+    def test_4_pip_copies(self):
+        self.run_command('pip copy.com=hello.com')
+        self.assertIn('Hello from CP/M on the Spectrum +3!', self.run_command('copy'))
+
+
+if __name__ == '__main__':
+    unittest.main()

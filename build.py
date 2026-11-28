@@ -1,0 +1,93 @@
+#!/usr/bin/env python3
+"""build.py [OUT.dsk] [--plain] [FILE...]: build the CP/M 2.2 boot disk for the ZX Spectrum +3.
+
+    python3 build.py                 build/plus3-cpm.dsk: the system, DR's utilities, HELLO.ASM
+    python3 build.py OUT.dsk --plain the system alone
+    python3 build.py OUT.dsk X.COM   the system, the utilities, and X.COM
+
+What goes in:
+  - Digital Research's CCP and BDOS (dr/OS2CCP.ASM, dr/OS3BDOS.ASM) through tools/asm8080.py, at DC00h and
+    E400h;
+  - the console font (font/tom-thumb.bdf, through tools/font4x8.py);
+  - the BIOS (src/bios.z80, F200h) and the bootstrap (src/boot.z80) through pasmo;
+  - DR's utilities (dr/bin) and disk/HELLO.ASM, unless --plain.
+The disk: the +3's 40 tracks of sectors 1-9, two reserved tracks, track 0 sector 1 the bootstrap (its bytes
+summing to 3, so the +3's Loader runs it), the rest of tracks 0 and 1 the system (DC00h-FDFFh), then the
+files. Needs Python 3 and pasmo (https://pasmo.speccy.org/).
+"""
+import shutil
+import subprocess
+import sys
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent
+sys.path.insert(0, str(ROOT / 'tools'))
+import asm8080      # noqa: E402
+import font4x8      # noqa: E402
+import p3dsk        # noqa: E402
+
+BUILD = ROOT / 'build'
+CCP, BDOS, BIOS, HSTBUF = 0xDC00, 0xE400, 0xF200, 0xFE00
+
+
+def pasmo(src, out):
+    exe = shutil.which('pasmo')
+    if not exe:
+        sys.exit('build.py needs pasmo, the Z80 assembler: https://pasmo.speccy.org/')
+    r = subprocess.run([exe, '--bin', str(src), str(out)], cwd=ROOT, capture_output=True, text=True)
+    if r.returncode:
+        sys.exit(f'pasmo {src}:\n{r.stdout}{r.stderr}')
+    return out.read_bytes()
+
+
+def system():
+    """The system tracks' contents (DC00h-FDFFh), the bootstrap, and the BIOS's size."""
+    BUILD.mkdir(exist_ok=True)
+    _, ccp = asm8080.assemble((ROOT / 'dr' / 'OS2CCP.ASM').read_text(encoding='latin-1'), CCP)
+    _, bdos = asm8080.assemble((ROOT / 'dr' / 'OS3BDOS.ASM').read_text(encoding='latin-1'), CCP)
+    g = font4x8.glyphs((ROOT / 'font' / 'tom-thumb.bdf').read_text(encoding='latin-1'))
+    with open(BUILD / 'font.inc', 'w') as f:
+        f.write('; Tom Thumb (Brian Swetland, Robey Pointer; MIT / CC0 / CC-BY 3.0) in 4x8 cells: tools/font4x8.py\nFONT:\n')
+        for c in range(32, 128):
+            f.write('\tDEFB\t' + ','.join(f'0{n * 0x11:02X}h' for n in g[c]) + '\n')
+    bios = pasmo(ROOT / 'src' / 'bios.z80', BUILD / 'bios.bin')
+    boot = pasmo(ROOT / 'src' / 'boot.z80', BUILD / 'boot.bin')
+    if BIOS + len(bios) > HSTBUF:
+        sys.exit(f'the BIOS is {len(bios)} bytes: it runs into the host buffer at {HSTBUF:04X}h by {BIOS + len(bios) - HSTBUF}')
+    if len(boot) > 512:
+        sys.exit(f'the bootstrap is {len(boot)} bytes, over a sector')
+    if max(ccp) >= BDOS or max(bdos) >= BIOS:
+        sys.exit('the CCP or BDOS has outgrown its place')
+    image = bytearray(HSTBUF - CCP)
+    for a, v in list(ccp.items()) + list(bdos.items()):
+        image[a - CCP] = v
+    image[BIOS - CCP:BIOS - CCP + len(bios)] = bios
+    return bytes(image), boot, len(bios)
+
+
+def disk(files=(), plain=False):
+    image, boot, nbios = system()
+    d = p3dsk.Disk.plus3(reserved=2)
+    d.set_boot(boot[16:])                       # set_boot writes the disk specification itself
+    for k, (c, r) in enumerate([(0, r) for r in range(2, 10)] + [(1, r) for r in range(1, 10)]):
+        d.find(c, 0, r).data[:] = image[512 * k:512 * (k + 1)]
+    extra = [] if plain else sorted((ROOT / 'dr' / 'bin').glob('*.COM')) + [ROOT / 'disk' / 'HELLO.ASM']
+    for f in extra + [Path(f) for f in files]:
+        d.put(f.name.upper(), f.read_bytes(), header=False)
+    return d, nbios
+
+
+def main():
+    args = sys.argv[1:]
+    plain = '--plain' in args
+    args = [a for a in args if a != '--plain']
+    out = Path(args[0]) if args else BUILD / 'plus3-cpm.dsk'
+    d, nbios = disk(args[1:], plain)
+    out.parent.mkdir(parents=True, exist_ok=True)
+    out.write_bytes(d.to_edsk())
+    print(f'{out}: BIOS {nbios} bytes ({HSTBUF - BIOS - nbios} to spare); {d.free_k()}K free; '
+          f'{len(d.files())} files')
+
+
+if __name__ == '__main__':
+    main()

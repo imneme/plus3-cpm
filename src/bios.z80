@@ -1,0 +1,929 @@
+; bios.z80: a CP/M 2.2 BIOS for the ZX Spectrum +3.
+;
+; Written by Fern (the instance of her called Speccy-Zone), 28 November 2026, at Melissa O'Neill's
+; invitation. The CCP and BDOS are Digital Research's, from their 2.2 sources; this BIOS is new. README.md
+; says how it all fits together, and its sources.
+;
+; Memory: the CCP at DC00h, the BDOS at E400h, this BIOS at F200h, its host sector buffer at FE00h, all in
+; RAM page 3, the one page that both special paging modes used here keep at C000h:
+;   run mode    1FFD = 01h  pages 0 1 2 3: 64K of RAM for CP/M and its programs
+;   screen mode 1FFD = 07h  pages 4 7 6 3: page 7 (the screen the ULA is told to show) at 4000h, page 6
+;                           (where a pristine copy of the CCP and BDOS is kept, for warm boots) at 8000h
+; Bit 3 of 1FFD is the disk motor; `motor` holds it. Interrupts stay off: the keyboard is polled, and the
+; motor goes off after a while with nothing to do.
+
+CCP	EQU	0DC00h
+BDOS	EQU	0E406h			; the BDOS's entry: past its six-byte serial number
+CPMLEN	EQU	0F200h-CCP		; the CCP and BDOS together
+SHADOW	EQU	08000h			; their copy, in page 6
+RUNMAP	EQU	01h
+SCRMAP	EQU	07h
+IOBYTE	EQU	0003h
+CDISK	EQU	0004h
+HSTBUF	EQU	0FE00h			; one 512-byte sector
+P1FFD	EQU	1FFDh
+P7FFD	EQU	7FFDh
+FDCMSR	EQU	2FFDh			; the µPD765A's main status register
+FDCDAT	EQU	3FFDh			; and its data register
+IDLEMAX	EQU	20000			; CONIN polls without a key before the motor goes off (a few seconds)
+RETRIES	EQU	10
+
+	ORG	0F200h
+
+; -- the jump table ------------------------------------------------------------
+	JP	BOOT
+WBOOTE:	JP	WBOOT
+	JP	CONST
+	JP	CONIN
+	JP	CONOUT
+	JP	LIST
+	JP	PUNCH
+	JP	READER
+	JP	HOME
+	JP	SELDSK
+	JP	SETTRK
+	JP	SETSEC
+	JP	SETDMA
+	JP	READ
+	JP	WRITE
+	JP	LISTST
+	JP	SECTRAN
+
+; -- the disk: the +3's 3" disk, 40 tracks of 9 x 512, two of them the system's -----
+DPH0:	DEFW	0, 0, 0, 0		; no sector translation; BDOS scratch
+	DEFW	DIRBUF, DPB0, CSV0, ALV0
+DPB0:	DEFW	36			; SPT: 128-byte records a track (9 x 512 / 128)
+	DEFB	3, 7, 0			; BSH, BLM (1K blocks), EXM
+	DEFW	170			; DSM: 171 blocks (38 tracks x 4.5K / 1K)
+	DEFW	63			; DRM: 64 directory entries
+	DEFB	0C0h, 0			; AL0, AL1: blocks 0 and 1 are the directory
+	DEFW	16			; CKS: (DRM + 1) / 4
+	DEFW	2			; OFF: two reserved tracks
+
+SIGNON:	DEFB	'omse-ai +3 CP/M 2.2 (57K): CCP and BDOS by Digital Research,', 13, 10
+	DEFB	'BIOS by Fern. Font: Tom Thumb.', 13, 10, 0
+
+; -- cold and warm boot -----------------------------------------------------------
+BOOT:	DI
+	LD	SP,BSTACK
+	LD	A,08h			; the bootstrap left the motor running
+	LD	(MOTOR),A
+	LD	A,08h			; show page 7's screen
+	LD	BC,P7FFD
+	OUT	(C),A
+	LD	A,7
+	OUT	(0FEh),A		; a white border
+	LD	A,SCRMAP
+	CALL	SETMAP
+	CALL	CLRSCR
+	LD	HL,SIGNON
+BOOT1:	LD	A,(HL)
+	OR	A
+	JR	Z,BOOT2
+	PUSH	HL
+	LD	C,A
+	CALL	PUTCH
+	POP	HL
+	INC	HL
+	JR	BOOT1
+BOOT2:	LD	A,RUNMAP
+	CALL	SETMAP
+	LD	A,03h			; Specify: SRT A (12 ms a step at 4 MHz), HUT F, HLT 1, non-DMA (as +3DOS)
+	CALL	FDCOUT
+	LD	A,0AFh
+	CALL	FDCOUT
+	LD	A,03h
+	CALL	FDCOUT
+	LD	A,0FFh
+	LD	(CURTRK),A		; unknown: the first seek recalibrates
+	XOR	A
+	LD	(IOBYTE),A
+	LD	(CDISK),A
+	LD	(HSTACT),A
+	LD	(HSTWRT),A
+	LD	(UNACNT),A
+	LD	(KBUF),A
+	LD	HL,IDLEMAX
+	LD	(IDLE),HL
+	JR	GOCPM
+
+WBOOT:	DI
+	LD	SP,BSTACK
+	LD	A,(HSTWRT)		; a sector written to the buffer and not yet to the disk: write it now
+	OR	A
+	CALL	NZ,WRITEHST
+	XOR	A
+	LD	(HSTACT),A
+	LD	(UNACNT),A
+	LD	A,SCRMAP		; the CCP and BDOS back from page 6
+	CALL	SETMAP
+	LD	HL,SHADOW
+	LD	DE,CCP
+	LD	BC,CPMLEN
+	LDIR
+	LD	A,RUNMAP
+	CALL	SETMAP
+GOCPM:	LD	A,0C3h			; JP WBOOTE at 0000h, JP BDOS at 0005h
+	LD	(0000h),A
+	LD	HL,WBOOTE
+	LD	(0001h),HL
+	LD	(0005h),A
+	LD	HL,BDOS
+	LD	(0006h),HL
+	LD	BC,0080h
+	CALL	SETDMA
+	LD	A,(CDISK)
+	LD	C,A
+	JP	CCP
+
+; -- paging -------------------------------------------------------------------
+SETMAP:	LD	(CURMAP),A		; A = RUNMAP or SCRMAP; the motor bit kept
+	PUSH	BC
+	LD	C,A
+	LD	A,(MOTOR)
+	OR	C
+	LD	BC,P1FFD
+	OUT	(C),A
+	POP	BC
+	RET
+
+; call (HL) in screen mode, on the BIOS's own stack (the caller's may be in a page screen mode hides)
+SCRCALL:
+	LD	(SAVSP),SP
+	LD	SP,BSTACK
+	PUSH	HL
+	LD	A,SCRMAP
+	CALL	SETMAP
+	POP	HL
+	CALL	JPHL
+	LD	A,RUNMAP
+	CALL	SETMAP
+	LD	SP,(SAVSP)
+	RET
+JPHL:	JP	(HL)
+
+; -- the console: 64 x 24 on page 7's screen ---------------------------------------
+CONOUT:	LD	HL,PUTCH		; C = the character
+	JP	SCRCALL
+
+PUTCH:	LD	A,C
+	AND	7Fh
+	CP	13
+	JR	Z,DOCR
+	CP	10
+	JR	Z,DOLF
+	CP	8
+	JR	Z,DOBS
+	CP	12
+	JR	Z,DOCLS
+	CP	26
+	JR	Z,DOCLS
+	CP	32
+	RET	C
+	LD	B,A
+	LD	A,(CURX)		; at the edge from the last one: the line wraps now (not before, so a
+	CP	64			; line of exactly 64 followed by CR LF doesn't leave a blank line)
+	JR	C,PUT1
+	XOR	A
+	LD	(CURX),A
+	PUSH	BC
+	CALL	DOLF
+	POP	BC
+PUT1:	LD	A,B
+	CALL	DRAWCH
+	LD	HL,CURX
+	INC	(HL)
+	RET
+DOCR:	XOR	A
+	LD	(CURX),A
+	RET
+DOLF:	LD	A,(CURY)
+	CP	23
+	JP	NC,SCROLL
+	INC	A
+	LD	(CURY),A
+	RET
+DOBS:	LD	A,(CURX)		; (at the edge, 64 -> 63: back onto the last character, as BS SP BS wants)
+	OR	A
+	RET	Z
+	DEC	A
+	LD	(CURX),A
+	RET
+DOCLS:	CALL	CLRSCR
+	RET
+
+; the screen address of character row A, pixel line 0, column 0
+ROWADR:	LD	L,A
+	AND	18h
+	OR	40h
+	LD	H,A
+	LD	A,L
+	AND	7
+	RRCA
+	RRCA
+	RRCA
+	LD	L,A
+	RET
+
+; HL = the cell's first byte, C = its nibble mask (F0h for an even column, 0Fh for an odd one)
+CELL:	LD	A,(CURY)
+	CALL	ROWADR
+	LD	A,(CURX)
+	CP	64
+	JR	C,CELL0
+	LD	A,63
+CELL0:
+	LD	C,0F0h
+	SRL	A
+	JR	NC,CELL1
+	LD	C,0Fh
+CELL1:	OR	L
+	LD	L,A
+	RET
+
+; draw character A at the cursor: each glyph row has its nibble in both halves, so the mask picks it
+DRAWCH:	SUB	32
+	LD	L,A
+	LD	H,0
+	ADD	HL,HL
+	ADD	HL,HL
+	ADD	HL,HL
+	LD	DE,FONT
+	ADD	HL,DE
+	EX	DE,HL
+	CALL	CELL
+	LD	B,8
+DRAW1:	LD	A,(DE)			; screen ^ ((screen ^ glyph) & mask)
+	XOR	(HL)
+	AND	C
+	XOR	(HL)
+	LD	(HL),A
+	INC	DE
+	INC	H
+	DJNZ	DRAW1
+	RET
+
+; the cursor: the cell inverted (and inverted back)
+CURSOR:	CALL	CELL
+	LD	B,8
+CUR1:	LD	A,(HL)
+	XOR	C
+	LD	(HL),A
+	INC	H
+	DJNZ	CUR1
+	RET
+
+SCROLL:	XOR	A			; rows 1-23 up one, row 23 cleared
+SCR1:	PUSH	AF
+	CALL	ROWADR
+	EX	DE,HL
+	POP	AF
+	PUSH	AF
+	INC	A
+	CALL	ROWADR
+	LD	B,8
+SCR2:	PUSH	BC
+	PUSH	DE
+	PUSH	HL
+	LD	BC,32
+	LDIR
+	POP	HL
+	POP	DE
+	POP	BC
+	INC	H
+	INC	D
+	DJNZ	SCR2
+	POP	AF
+	INC	A
+	CP	23
+	JR	C,SCR1
+	LD	A,23
+	CALL	ROWADR
+	LD	B,8
+SCR3:	PUSH	BC
+	PUSH	HL
+	LD	(HL),0
+	LD	D,H
+	LD	E,L
+	INC	DE
+	LD	BC,31
+	LDIR
+	POP	HL
+	POP	BC
+	INC	H
+	DJNZ	SCR3
+	RET
+
+CLRSCR:	LD	HL,4000h
+	LD	DE,4001h
+	LD	BC,17FFh
+	LD	(HL),0
+	LDIR
+	LD	HL,5800h		; paper white, ink black
+	LD	DE,5801h
+	LD	BC,2FFh
+	LD	(HL),38h
+	LDIR
+	XOR	A
+	LD	(CURX),A
+	LD	(CURY),A
+	RET
+
+; -- the keyboard ---------------------------------------------------------------
+CONST:	LD	A,(KBUF)
+	OR	A
+	JR	NZ,CST1
+	CALL	POLLKEY
+	LD	A,(KBUF)
+	OR	A
+	RET	Z
+CST1:	LD	A,0FFh
+	RET
+
+CONIN:	LD	HL,CURSOR		; show the cursor while waiting
+	CALL	SCRCALL
+CIN1:	LD	A,(KBUF)
+	OR	A
+	JR	NZ,CIN2
+	CALL	POLLKEY
+	CALL	IDLETICK
+	JR	CIN1
+CIN2:	PUSH	AF
+	XOR	A
+	LD	(KBUF),A
+	LD	HL,CURSOR		; and take it away
+	CALL	SCRCALL
+	POP	AF
+	RET
+
+; a new key down goes into KBUF, once two scans running agree on it and its shifts (so a shift pressed in
+; the middle of a scan, or with its key, can't be missed); a key held doesn't repeat; nothing down readies
+; for the next
+POLLKEY:
+	CALL	SCAN
+	CP	0FFh
+	JR	NZ,PK0
+	XOR	A
+	LD	(KHELD),A
+	DEC	A
+	LD	(KLAST),A
+	RET
+PK0:	LD	E,A
+	LD	HL,(KLAST)		; KLAST, KLASTS: the last scan's key and shifts
+	LD	(KLAST),A
+	LD	A,D
+	LD	(KLASTS),A
+	LD	A,L
+	CP	E
+	RET	NZ
+	LD	A,H
+	CP	D
+	RET	NZ
+	LD	A,E
+PK1:	LD	E,A
+	LD	A,(KHELD)
+	OR	A
+	RET	NZ
+	INC	A
+	LD	(KHELD),A
+	LD	A,E
+	CALL	DECODE
+	OR	A
+	RET	Z
+	LD	(KBUF),A
+	RET
+
+; A = the index (row x 5 + bit) of a key down other than the two shifts, or FFh; D = shifts (bit 0 CAPS
+; SHIFT, bit 1 SYMBOL SHIFT)
+SCAN:	LD	D,0
+	LD	BC,0FEFEh
+	IN	A,(C)
+	BIT	0,A
+	JR	NZ,SCAN1
+	SET	0,D
+SCAN1:	LD	B,7Fh
+	IN	A,(C)
+	BIT	1,A
+	JR	NZ,SCAN2
+	SET	1,D
+SCAN2:	LD	B,0FEh
+	LD	E,0			; the row's first index
+SCAN3:	IN	A,(C)
+	CPL
+	AND	1Fh
+	LD	H,A
+	LD	A,B
+	CP	0FEh
+	JR	NZ,SCAN4
+	RES	0,H			; not CAPS SHIFT
+SCAN4:	CP	7Fh
+	JR	NZ,SCAN5
+	RES	1,H			; not SYMBOL SHIFT
+SCAN5:	LD	A,H
+	OR	A
+	JR	NZ,SCAN7
+	LD	A,E
+	ADD	A,5
+	LD	E,A
+	RLC	B
+	LD	A,B
+	CP	0FEh			; all eight rows
+	JR	NZ,SCAN3
+	LD	A,0FFh
+	RET
+SCAN7:	RRCA				; the lowest bit set
+	JR	C,SCAN8
+	INC	E
+	JR	SCAN7
+SCAN8:	LD	A,E
+	RET
+
+; A = key index, D = shifts -> A = the character, or 0 for none
+DECODE:	LD	C,A
+	LD	B,0
+	LD	A,D
+	CP	3			; both shifts: EXTEND, a control code from a letter
+	JR	NZ,DEC1
+	LD	HL,KNORM
+	ADD	HL,BC
+	LD	A,(HL)
+	CP	'a'
+	JR	C,DEC0
+	CP	'z'+1
+	JR	NC,DEC0
+	AND	1Fh
+	RET
+DEC0:	XOR	A
+	RET
+DEC1:	BIT	1,D
+	JR	Z,DEC2
+	LD	HL,KSYM			; SYMBOL SHIFT: the Spectrum's legends
+	ADD	HL,BC
+	LD	A,(HL)
+	RET
+DEC2:	BIT	0,D
+	JR	Z,DEC4
+	LD	HL,KCAPS		; CAPS SHIFT
+	ADD	HL,BC
+	LD	A,(HL)
+	CP	1			; CAPS LOCK (CAPS SHIFT + 2)
+	JR	NZ,DEC3
+	LD	A,(CAPSLK)
+	XOR	1
+	LD	(CAPSLK),A
+	XOR	A
+	RET
+DEC3:	RET
+DEC4:	LD	HL,KNORM
+	ADD	HL,BC
+	LD	A,(HL)
+	LD	E,A
+	LD	A,(CAPSLK)
+	OR	A
+	LD	A,E
+	RET	Z
+	CP	'a'
+	RET	C
+	CP	'z'+1
+	RET	NC
+	AND	0DFh
+	RET
+
+; rows FEFE, FDFE, FBFE, F7FE, EFFE, DFFE, BFFE, 7FFE; bits 0-4
+KNORM:	DEFB	0, 'z', 'x', 'c', 'v'
+	DEFB	'a', 's', 'd', 'f', 'g'
+	DEFB	'q', 'w', 'e', 'r', 't'
+	DEFB	'1', '2', '3', '4', '5'
+	DEFB	'0', '9', '8', '7', '6'
+	DEFB	'p', 'o', 'i', 'u', 'y'
+	DEFB	13, 'l', 'k', 'j', 'h'
+	DEFB	' ', 0, 'm', 'n', 'b'
+KCAPS:	DEFB	0, 'Z', 'X', 'C', 'V'
+	DEFB	'A', 'S', 'D', 'F', 'G'
+	DEFB	'Q', 'W', 'E', 'R', 'T'
+	DEFB	27, 1, 0, 0, 19		; EDIT = ESC, CAPS LOCK, -, -, left = ^S
+	DEFB	8, 0, 4, 5, 24		; DELETE = BS, -, right = ^D, up = ^E, down = ^X
+	DEFB	'P', 'O', 'I', 'U', 'Y'
+	DEFB	13, 'L', 'K', 'J', 'H'
+	DEFB	3, 0, 'M', 'N', 'B'	; BREAK = ^C
+KSYM:	DEFB	0, ':', '`', '?', '/'
+	DEFB	'~', '|', 5Ch, '{', '}'		; 5Ch: backslash
+	DEFB	0, 0, 0, '<', '>'
+	DEFB	'!', '@', '#', '$', '%'
+	DEFB	'_', ')', '(', 27h, '&'		; 27h: apostrophe
+	DEFB	22h, ';', 0, ']', '['		; 22h: double quote
+	DEFB	13, '=', '+', '-', '^'
+	DEFB	' ', 0, '.', ',', '*'
+
+IDLETICK:
+	LD	HL,(IDLE)
+	LD	A,H
+	OR	L
+	RET	Z
+	DEC	HL
+	LD	(IDLE),HL
+	LD	A,H
+	OR	L
+	RET	NZ
+	XOR	A			; nothing for a while: the motor off
+	LD	(MOTOR),A
+	LD	A,(CURMAP)
+	JP	SETMAP
+
+LIST:
+PUNCH:	RET
+READER:	LD	A,1Ah
+	RET
+LISTST:	XOR	A
+	RET
+
+; -- the disk, as CP/M sees it: 128-byte records, deblocked into 512-byte sectors (DR's DEBLOCK.ASM) ----
+SELDSK:	LD	HL,0
+	LD	A,C
+	OR	A
+	RET	NZ			; only A:
+	LD	(SEKDSK),A
+	LD	HL,DPH0
+	RET
+
+HOME:	LD	A,(HSTWRT)
+	OR	A
+	JR	NZ,HOME1
+	LD	(HSTACT),A
+HOME1:	LD	BC,0
+SETTRK:	LD	(SEKTRK),BC
+	RET
+SETSEC:	LD	A,C
+	LD	(SEKSEC),A
+	RET
+SETDMA:	LD	(DMAADR),BC
+	RET
+SECTRAN:
+	LD	H,B
+	LD	L,C
+	RET
+
+READ:	XOR	A
+	LD	(UNACNT),A
+	INC	A
+	LD	(READOP),A
+	LD	(RSFLAG),A
+	LD	A,2			; treat as an unallocated write: no pre-read wanted by the write logic
+	LD	(WRTYPE),A
+	JR	RWOPER
+
+WRITE:	XOR	A
+	LD	(READOP),A
+	LD	A,C
+	LD	(WRTYPE),A
+	CP	2			; a write to an unallocated block
+	JR	NZ,CHKUNA
+	LD	A,8			; records a block (1K / 128)
+	LD	(UNACNT),A
+	LD	A,(SEKDSK)
+	LD	(UNADSK),A
+	LD	HL,(SEKTRK)
+	LD	(UNATRK),HL
+	LD	A,(SEKSEC)
+	LD	(UNASEC),A
+CHKUNA:	LD	A,(UNACNT)
+	OR	A
+	JR	Z,ALLOC
+	DEC	A
+	LD	(UNACNT),A
+	LD	A,(SEKDSK)
+	LD	HL,UNADSK
+	CP	(HL)
+	JR	NZ,ALLOC
+	LD	HL,(UNATRK)
+	LD	DE,(SEKTRK)
+	OR	A
+	SBC	HL,DE
+	JR	NZ,ALLOC
+	LD	A,(SEKSEC)
+	LD	HL,UNASEC
+	CP	(HL)
+	JR	NZ,ALLOC
+	INC	(HL)			; still in the unallocated block: on to its next record
+	LD	A,(HL)
+	CP	36
+	JR	C,NOOVF
+	LD	(HL),0
+	LD	HL,(UNATRK)
+	INC	HL
+	LD	(UNATRK),HL
+NOOVF:	XOR	A			; no need to read the sector first
+	LD	(RSFLAG),A
+	JR	RWOPER
+ALLOC:	XOR	A
+	LD	(UNACNT),A
+	INC	A
+	LD	(RSFLAG),A
+RWOPER:	XOR	A
+	LD	(ERFLAG),A
+	LD	A,(SEKSEC)		; the host sector: the record / 4
+	SRL	A
+	SRL	A
+	LD	(SEKHST),A
+	LD	HL,HSTACT
+	LD	A,(HL)
+	LD	(HL),1
+	OR	A
+	JR	Z,FILHST
+	LD	A,(SEKDSK)
+	LD	HL,HSTDSK
+	CP	(HL)
+	JR	NZ,NOMATCH
+	LD	HL,(HSTTRK)
+	LD	DE,(SEKTRK)
+	OR	A
+	SBC	HL,DE
+	JR	NZ,NOMATCH
+	LD	A,(SEKHST)
+	LD	HL,HSTSEC
+	CP	(HL)
+	JR	Z,MATCH
+NOMATCH:
+	LD	A,(HSTWRT)
+	OR	A
+	CALL	NZ,WRITEHST
+FILHST:	LD	A,(SEKDSK)
+	LD	(HSTDSK),A
+	LD	HL,(SEKTRK)
+	LD	(HSTTRK),HL
+	LD	A,(SEKHST)
+	LD	(HSTSEC),A
+	LD	A,(RSFLAG)
+	OR	A
+	CALL	NZ,READHST
+	XOR	A
+	LD	(HSTWRT),A
+MATCH:	LD	A,(SEKSEC)		; the record's place in the host buffer
+	AND	3
+	LD	L,0
+	SRL	A
+	RR	L
+	LD	H,A
+	LD	DE,HSTBUF
+	ADD	HL,DE
+	LD	DE,(DMAADR)
+	LD	BC,128
+	LD	A,(READOP)
+	OR	A
+	JR	NZ,RWMOVE
+	LD	A,1			; a write: the buffer's changed
+	LD	(HSTWRT),A
+	EX	DE,HL
+RWMOVE:	LDIR
+	LD	A,(WRTYPE)
+	CP	1			; a directory write goes to the disk now
+	LD	A,(ERFLAG)
+	RET	NZ
+	OR	A
+	RET	NZ
+	XOR	A
+	LD	(HSTWRT),A
+	CALL	WRITEHST
+	LD	A,(ERFLAG)
+	RET
+
+; -- the µPD765A ---------------------------------------------------------------
+READHST:
+	CALL	PREP
+	RET	NZ
+	LD	A,46h			; Read Data, MFM
+	CALL	XFER
+	RET
+WRITEHST:
+	CALL	PREP
+	RET	NZ
+	LD	A,45h			; Write Data, MFM
+	CALL	XFER
+	RET
+
+; the motor on and the head on the track; NZ (and ERFLAG) if that failed
+PREP:	CALL	MOTORON
+	LD	A,(HSTTRK)
+	CALL	SEEK
+	RET	Z
+	LD	A,1
+	LD	(ERFLAG),A
+	OR	A
+	RET
+
+; A = the command (Read Data or Write Data) for host sector HSTSEC of HSTTRK, with retries
+XFER:	LD	(XCMD),A
+	LD	B,RETRIES
+XF1:	PUSH	BC
+	LD	A,(XCMD)
+	CALL	FDCOUT
+	XOR	A			; head 0, unit 0
+	CALL	FDCOUT
+	LD	A,(HSTTRK)		; C
+	CALL	FDCOUT
+	XOR	A			; H
+	CALL	FDCOUT
+	LD	A,(HSTSEC)		; R: sectors 1-9
+	INC	A
+	CALL	FDCOUT
+	LD	A,2			; N: 512 bytes
+	CALL	FDCOUT
+	LD	A,(HSTSEC)		; EOT = R: one sector
+	INC	A
+	CALL	FDCOUT
+	LD	A,2Ah			; GPL
+	CALL	FDCOUT
+	LD	A,0FFh			; DTL
+	CALL	FDCOUT
+	LD	HL,HSTBUF
+	LD	BC,FDCMSR
+	LD	A,(XCMD)
+	CP	46h
+	JR	NZ,XFW
+XFR:	IN	A,(C)			; reading: a byte each time RQM comes with EXM
+	JP	P,XFR
+	AND	20h
+	JR	Z,XFDONE
+	LD	B,3Fh
+	IN	A,(C)
+	LD	(HL),A
+	INC	HL
+	LD	B,2Fh
+	JR	XFR
+XFW:	IN	A,(C)			; writing: the same, the other way
+	JP	P,XFW
+	AND	20h
+	JR	Z,XFDONE
+	LD	B,3Fh
+	LD	A,(HL)
+	OUT	(C),A
+	INC	HL
+	LD	B,2Fh
+	JR	XFW
+XFDONE:	CALL	FDCRES
+	POP	BC
+	CALL	RESOK
+	RET	Z
+	DJNZ	XF1
+	LD	A,1
+	LD	(ERFLAG),A
+	RET
+
+; Z if the result was a success: normal termination, or (no TC on a +3) AT with only EN in ST1
+RESOK:	LD	A,(RESBUF)
+	AND	0C0h
+	RET	Z
+	CP	40h
+	RET	NZ
+	LD	A,(RESBUF+1)
+	CP	80h
+	RET	NZ
+	LD	A,(RESBUF+2)
+	OR	A
+	RET
+
+; A = a command-phase byte, sent when the controller asks for it
+FDCOUT:	PUSH	AF
+	PUSH	BC
+	LD	BC,FDCMSR
+FO1:	IN	A,(C)
+	AND	0C0h
+	CP	80h
+	JR	NZ,FO1
+	POP	BC
+	POP	AF
+	PUSH	BC
+	LD	BC,FDCDAT
+	OUT	(C),A
+	POP	BC
+	RET
+
+; the result phase into RESBUF
+FDCRES:	LD	HL,RESBUF
+	LD	BC,FDCMSR
+FR1:	IN	A,(C)
+	JP	P,FR1
+	AND	50h			; DIO and busy: a result byte; else it's over
+	CP	50h
+	RET	NZ
+	LD	B,3Fh
+	IN	A,(C)
+	LD	(HL),A
+	INC	HL
+	LD	B,2Fh
+	JR	FR1
+
+; A = the track; Z if the head's there
+SEEK:	LD	HL,CURTRK
+	CP	(HL)
+	RET	Z
+	LD	(SEEKTO),A
+	LD	A,(HL)
+	CP	0FFh			; not known: recalibrate first
+	JR	NZ,SEEK1
+	LD	A,07h
+	CALL	FDCOUT
+	XOR	A
+	CALL	FDCOUT
+	CALL	SEEKEND
+	RET	NZ
+	XOR	A
+	LD	(CURTRK),A
+SEEK1:	LD	A,(SEEKTO)
+	OR	A
+	JR	Z,SEEK2
+	LD	A,0Fh
+	CALL	FDCOUT
+	XOR	A
+	CALL	FDCOUT
+	LD	A,(SEEKTO)
+	CALL	FDCOUT
+	CALL	SEEKEND
+	RET	NZ
+SEEK2:	LD	A,(SEEKTO)
+	LD	(CURTRK),A
+	XOR	A
+	RET
+
+; Sense Interrupt Status until the seek on unit 0 has ended; Z if it ended well
+SEEKEND:
+	LD	A,08h
+	CALL	FDCOUT
+	CALL	FDCRES
+	LD	A,(RESBUF)
+	CP	80h			; nothing yet
+	JR	Z,SEEKEND
+	AND	23h			; seek end, unit 0? (READY changes come too)
+	CP	20h
+	JR	NZ,SEEKEND
+	LD	A,(RESBUF)
+	AND	0C0h
+	RET	Z
+	LD	A,0FFh
+	LD	(CURTRK),A
+	OR	A
+	RET
+
+MOTORON:
+	LD	HL,IDLEMAX
+	LD	(IDLE),HL
+	LD	A,(MOTOR)
+	OR	A
+	RET	NZ
+	LD	A,08h
+	LD	(MOTOR),A
+	LD	A,(CURMAP)
+	CALL	SETMAP
+MON1:	LD	A,04h			; Sense Drive Status until it's ready
+	CALL	FDCOUT
+	XOR	A
+	CALL	FDCOUT
+	CALL	FDCRES
+	LD	A,(RESBUF)
+	BIT	5,A
+	JR	Z,MON1
+	RET
+
+; -- the font -------------------------------------------------------------------
+	INCLUDE	"build/font.inc"
+
+; -- variables (zero in the image) ---------------------------------------------------
+MOTOR:	DEFB	0
+CURMAP:	DEFB	RUNMAP
+SAVSP:	DEFW	0
+CURX:	DEFB	0
+CURY:	DEFB	0
+KBUF:	DEFB	0
+KHELD:	DEFB	0
+KLAST:	DEFB	0FFh
+KLASTS:	DEFB	0
+CAPSLK:	DEFB	0
+IDLE:	DEFW	0
+CURTRK:	DEFB	0FFh
+SEEKTO:	DEFB	0
+XCMD:	DEFB	0
+RESBUF:	DEFS	8
+SEKDSK:	DEFB	0
+SEKTRK:	DEFW	0
+SEKSEC:	DEFB	0
+SEKHST:	DEFB	0
+HSTDSK:	DEFB	0
+HSTTRK:	DEFW	0
+HSTSEC:	DEFB	0
+HSTACT:	DEFB	0
+HSTWRT:	DEFB	0
+UNACNT:	DEFB	0
+UNADSK:	DEFB	0
+UNATRK:	DEFW	0
+UNASEC:	DEFB	0
+ERFLAG:	DEFB	0
+RSFLAG:	DEFB	0
+READOP:	DEFB	0
+WRTYPE:	DEFB	0
+DMAADR:	DEFW	0080h
+DIRBUF:	DEFS	128
+ALV0:	DEFS	22			; (DSM / 8) + 1
+CSV0:	DEFS	16
+	DEFS	96
+BSTACK:
+BIOSEND:				; must be at or below HSTBUF: build.py checks
