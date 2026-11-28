@@ -50,9 +50,11 @@ def system(diag=False):
     _, bdos = asm8080.assemble((ROOT / 'dr' / 'OS3BDOS.ASM').read_text(encoding='latin-1'), CCP)
     g = font4x8.glyphs((ROOT / 'font' / 'tom-thumb.bdf').read_text(encoding='latin-1'))
     with open(BUILD / 'font.inc', 'w') as f:
-        f.write('; Tom Thumb (Brian Swetland, Robey Pointer; MIT / CC0 / CC-BY 3.0) in 4x8 cells: tools/font4x8.py\nFONT:\n')
+        f.write('; Tom Thumb (Brian Swetland, Robey Pointer; MIT / CC0 / CC-BY 3.0) in 4x8 cells: tools/font4x8.py\n'
+                '; two rows a byte, the even row in the high nibble\nFONT:\n')
         for c in range(32, 128):
-            f.write('\tDEFB\t' + ','.join(f'0{n * 0x11:02X}h' for n in g[c]) + '\n')
+            r = g[c]
+            f.write('\tDEFB\t' + ','.join(f'0{r[k] << 4 | r[k + 1]:02X}h' for k in range(0, 8, 2)) + '\n')
     bios = pasmo(ROOT / 'src' / 'bios.z80', BUILD / 'bios.bin')
     boot = pasmo(ROOT / 'src' / 'boot.z80', BUILD / 'boot.bin')
     if BIOS + len(bios) > HSTBUF:

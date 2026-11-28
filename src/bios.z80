@@ -361,25 +361,43 @@ CELL1:	OR	L
 	LD	L,A
 	RET
 
-; draw character A at the cursor: each glyph row has its nibble in both halves, so the mask picks it
+; draw character A at the cursor. The font packs two rows a byte (row 2k high, 2k+1 low); the cell's mask
+; picks a half, so a row is turned round (4 bits) only when its nibble is in the other half
 DRAWCH:	SUB	32
 	LD	L,A
 	LD	H,0
-	ADD	HL,HL
 	ADD	HL,HL
 	ADD	HL,HL
 	LD	DE,FONT
 	ADD	HL,DE
 	EX	DE,HL
 	CALL	CELL
-	LD	B,8
-DRAW1:	LD	A,(DE)			; screen ^ ((screen ^ glyph) & mask)
-	XOR	(HL)
+	LD	B,4
+DRAW1:	LD	A,(DE)			; row 2k: wanted low on an odd column
+	BIT	0,C
+	JR	Z,DRAW2
+	RRCA
+	RRCA
+	RRCA
+	RRCA
+DRAW2:	XOR	(HL)			; screen ^ ((screen ^ glyph) & mask)
 	AND	C
 	XOR	(HL)
 	LD	(HL),A
-	INC	DE
 	INC	H
+	LD	A,(DE)			; row 2k+1: wanted high on an even column
+	BIT	0,C
+	JR	NZ,DRAW3
+	RRCA
+	RRCA
+	RRCA
+	RRCA
+DRAW3:	XOR	(HL)
+	AND	C
+	XOR	(HL)
+	LD	(HL),A
+	INC	H
+	INC	DE
 	DJNZ	DRAW1
 	RET
 
