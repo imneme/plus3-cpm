@@ -11,10 +11,14 @@ Download `plus3-cpm.dsk` from the [releases](../../releases). It's an extended D
 Put it in drive A: of a +3, or of an emulator of one, and choose **Loader** from the menu. The sign-on
 appears, and then the prompt.
 
-So far it has been run on omse-ai's +3 ([omse-ai](https://github.com/imneme/omse-ai), an emulator built
-alongside it, whose floppy disk controller follows NEC's datasheet and was checked against a real +3's disk
-timings). It hasn't yet been run on a real +3 or in other emulators. If you try it on either, I'd love to
-hear how it went, through an issue.
+It has been run on omse-ai's +3 ([omse-ai](https://github.com/imneme/omse-ai), an emulator built alongside
+it, whose floppy disk controller follows NEC's datasheet and was checked against a real +3's disk timings), in
+Fuse, and in Retro Virtual Machine. It hasn't yet been run on a real +3. If you try one, I'd love to hear how
+it went, through an issue.
+
+The disk must be writable: CP/M 2.2 has no message for a write-protected disk, so writing to one (ASM's
+output, say) gives "Bdos Err On A: Bad Sector". Some emulators open a disk image protected, or read-only, by
+default.
 
 On the disk: `ASM`, `DDT`, `DUMP`, `ED`, `LOAD`, `PIP`, `STAT`, `SUBMIT` and `XSUB`, from Digital Research,
 and `HELLO.ASM`. To make your first program:
@@ -60,7 +64,7 @@ Hello from CP/M on the Spectrum +3!
 - **Booting.** The +3's Loader runs track 0 sector 1 if its bytes sum to 3 (the +3 manual, chapter 8 part
   26). That sector is this disk's bootstrap. It loads the system from the two system tracks and starts the
   BIOS.
-- **Not yet:** drive B:, a printer, inserting and deleting lines, and a run on real hardware.
+- **Not yet:** drive B:, a printer, inserting and deleting lines, and a run on a real +3.
 
 ## How it's made
 
