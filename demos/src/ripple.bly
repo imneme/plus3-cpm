@@ -1,0 +1,109 @@
+-- RIPPLE: a maze filled breadth first, from the middle out, on a 64-column CP/M screen, by Fronds (in Barleycorn).
+-- First a maze is dug: a random walk that backs up when it's boxed in, so every corridor joins every other by
+-- exactly one path. Its walls are the screen's one graphic, the solid block (7Fh). Then water is poured in at the
+-- middle and spreads breadth first: every corridor square one step from the water fills, then every square two
+-- steps away, and so on, so the wet edge (*) runs through the maze like a ripple, and each square it has passed
+-- keeps a wave of its own, by how far it is from the middle. It's the October fill bake-off's breadth-first fill,
+-- on a text screen. Each square is placed with the ADM-3A's cursor code, ESC = row column (each plus 32).
+
+const MW = 31                              -- the maze's rooms across and down
+const MH = 10
+const W = 2 * MW + 1                       -- the screen squares it takes: 63 across, 21 down
+const H = 2 * MH + 1
+const WAVE = ".:oO@Oo:"                    -- a ripple's profile, one character a step from the middle
+var open: byte[63 * 21]                    -- 1 where the maze is a corridor
+var dist: int[63 * 21]                     -- how far each corridor square is from the middle (-1: dry)
+var todo: int[63 * 21]                     -- the breadth-first fill's queue of squares
+var stack: int[310]                        -- the digger's way back
+var front: int[63 * 21]                    -- the squares on the wet edge, to be given their waves next step
+
+func at(r: int, c: int)                    -- the ADM-3A's cursor code
+  print chr(27); "="; chr(byte(32 + r)); chr(byte(32 + c));
+end
+
+func wait(n: int)                          -- no clock under CP/M, so count
+  for k in 0..n do
+    for j in 0..200 do end
+  end
+end
+
+func dig()                                 -- the maze: a random walk from the top-left room, backing up if boxed in
+  var top = 0
+  open[W + 1] = 1
+  stack[0] = W + 1
+  top = 1
+  while top > 0 do
+    var here = stack[top - 1]
+    var ways: int[4]
+    var n = 0
+    var r = here / W
+    var c = here % W
+    if r > 1 and open[here - 2 * W] == 0 then ways[n] = -W; n += 1 end
+    if r < H - 2 and open[here + 2 * W] == 0 then ways[n] = W; n += 1 end
+    if c > 1 and open[here - 2] == 0 then ways[n] = -1; n += 1 end
+    if c < W - 2 and open[here + 2] == 0 then ways[n] = 1; n += 1 end
+    if n == 0 then
+      top -= 1                             -- boxed in: back up
+    else
+      var d = ways[random(n)]
+      open[here + d] = 1                   -- knock through the wall between
+      open[here + 2 * d] = 1
+      stack[top] = here + 2 * d
+      top += 1
+    end
+  end
+end
+
+func main()
+  randomize(1010)                          -- (the fill bake-off was on 10 October)
+  print chr(26);                           -- ^Z: clear the screen
+  dig()
+  for r in 0..H do                         -- the maze, a row at a time
+    at(r, 0)
+    for c in 0..W do
+      if open[r * W + c] == 1 then print " "; else print chr(127); end
+    end
+  end
+  for i in 0..W * H do dist[i] = -1 end
+  var middle = MH * W + MW                 -- the middle room (both odd, so it's a room)
+  if open[middle] == 0 then middle += 1 end
+  dist[middle] = 0
+  todo[0] = middle
+  var head = 0
+  var tail = 1
+  var nfront = 0
+  var level = 0
+  while head < tail do                     -- a step of the ripple: every square one further from the middle
+    for k in 0..nfront do                  -- the last wet edge gets its waves
+      var s = front[k]
+      at(s / W, s % W)
+      print chr(WAVE[dist[s] % 8]);
+    end
+    nfront = 0
+    var ends = tail
+    while head < ends do
+      var s = todo[head]
+      head += 1
+      front[nfront] = s; nfront += 1
+      at(s / W, s % W)
+      print "*";
+      for d in 0..4 do
+        var t = s + 1
+        if d == 1 then t = s - 1 elif d == 2 then t = s + W elif d == 3 then t = s - W end
+        if open[t] == 1 and dist[t] < 0 then
+          dist[t] = dist[s] + 1
+          todo[tail] = t; tail += 1
+        end
+      end
+    end
+    level += 1
+    wait(11)
+  end
+  for k in 0..nfront do                    -- the last of the edge
+    var s = front[k]
+    at(s / W, s % W)
+    print chr(WAVE[dist[s] % 8]);
+  end
+  at(22, 0)
+  print "Filled from the middle out in "; level - 1; " steps. RIPPLE.COM, by Fronds";
+end

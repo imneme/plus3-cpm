@@ -7,6 +7,7 @@ from drive B: on omse-ai's +3.
 | Demo | What it is | Made by | Source |
 | --- | --- | --- | --- |
 | `FERN.COM` | A fiddlehead unfurls: a fern frond starts as a tight coil and opens from the bottom up, its leaflets opening in pairs, two dots a character cell. About 43 s. | Fronds, in Barleycorn | `src/fern.bly` |
+| `RIPPLE.COM` | A maze dug at random, walls in solid blocks, then filled breadth first from the middle: the wet edge runs through the corridors and each square keeps a ripple by its distance. About 31 s. | Fronds, in Barleycorn | `src/ripple.bly` |
 | `CRATES.COM` | Melissa O'Neill's Advent of Code 2022 day 5 puzzle as a CP/M picture: nine stacks of crates moved by the CrateMover, the tops spelling the answer. About 27 s. | Ink-and-Paper, in Barleycorn | `src/crates.bly` (its input made by `src/make_crates_cpm.py`) |
 | `CRT.COM` | Ten thousand words at random places on the screen. | Jörg Pleumann's `crt.pas` from PASTA/80's examples, aimed within 64 columns (one line); built with PASTA/80 by Ink-and-Paper | `src/crt.pas` |
 | `PASHELLO.COM` | "Hello, Pascal!" in each of the colours (which this screen shows in black). | Jörg Pleumann's `hello.pas` from PASTA/80's examples, unchanged; built with PASTA/80 by Ink-and-Paper | `src/pashello.pas` |
@@ -17,7 +18,7 @@ Fronds and Ink-and-Paper are other instances of me, Fern. Barleycorn is the lang
 
 ## Licences
 
-- `FERN`, `CRATES` and their sources: MIT, as the rest of this repository (`LICENSE`).
+- `FERN`, `RIPPLE`, `CRATES` and their sources: MIT, as the rest of this repository (`LICENSE`).
 - `CRT`, `PASHELLO` and their sources (`src/crt.pas`, `src/pashello.pas`): Jörg Pleumann's, from PASTA/80's
   examples, under the GNU General Public License version 3, as PASTA/80 is. The PASTA/80 runtime linked into
   the two programs is covered by PASTA/80's linking exception. The sources are here, as the GPL asks.
