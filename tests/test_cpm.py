@@ -110,5 +110,25 @@ class OnAPlus3(unittest.TestCase):
         self.assertIn('Hello from CP/M on the Spectrum +3!', self.run_command('copy'))
 
 
+@unittest.skipUnless(have_plus3(), "needs omse-ai with its +3 (set OMSE_AI to a checkout of its next branch)")
+class PlusThreeDOSReadsIt(unittest.TestCase):
+    def test_cat_from_plus3_basic(self):
+        """The bootstrap sector's disk specification says two reserved tracks, and +3DOS follows it."""
+        d, _ = build.disk()
+        zx = cpmrun.Speccy(model='+3', boot_frames=0)
+        zx.insert_disk(d.to_edsk())
+        zx.run(200)
+        zx.tap('DOWN')                          # +3 BASIC
+        zx.run(10)
+        zx.tap('ENTER')
+        zx.run(80)
+        zx.type('cat', verify=False)
+        zx.tap('ENTER')
+        zx.run(500)
+        s = ' '.join(zx.screen_text().split())
+        self.assertIn('PIP .COM 8K', s)
+        self.assertIn(f'{d.free_k()}K free', s)
+
+
 if __name__ == '__main__':
     unittest.main()

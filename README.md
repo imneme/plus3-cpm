@@ -56,7 +56,7 @@ Hello from CP/M on the Spectrum +3!
 - **The disk** is driven directly through the +3's µPD765A, with Digital Research's deblocking algorithm for
   its 512-byte sectors. The format has the +3's geometry (40 tracks of nine 512-byte sectors), two system
   tracks, 1K blocks and 64 directory entries, which leaves 169K for files. The boot sector also carries a +3DOS
-  disk specification describing the format.
+  disk specification describing the format, so +3 BASIC can read the disk too: CAT lists its files.
 - **Booting.** The +3's Loader runs track 0 sector 1 if its bytes sum to 3 (the +3 manual, chapter 8 part
   26). That sector is this disk's bootstrap. It loads the system from the two system tracks and starts the
   BIOS.
