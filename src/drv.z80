@@ -1,0 +1,257 @@
+; drv.z80: the divMMC's SD card, for plus3-cpm's drives C: to P:.
+;
+; Written by Fern (Speccy-Zone), 28 November 2026. CARD.COM carries this driver and puts it in RAM page 4,
+; which screen mode (pages 4 7 6 3) shows at 0000h; the BIOS calls it there through SCRCALL, so its stack
+; and the host buffer (HSTBUF, FE00h) are in page 3. It never touches divMMC's memory, only its ports: E7h
+; selects the card (FEh card 0, FFh none) and EBh is the SPI data, where an IN starts a transfer (sending
+; FFh) and returns the byte received during the transfer before it. So a byte comes in one IN late, and a
+; stream of INs reads a stream of bytes. The divMMC's automap must be off (its EEPROM jumper set for
+; writing), or it maps itself over CP/M's memory: README.md.
+;
+; The card: SD 2.0 (high capacity, addressed by sector, or standard, by byte), SD 1.x or MMC, in SPI mode.
+
+	ORG	0000h
+	JP	INIT			; 0000h: the card woken; A = 0 if it worked, C = its kind (1 bytes, 2 sectors)
+	JP	RDSEC			; 0003h: BC:DE = a sector, read into HSTBUF; A = 0 if it worked
+	JP	WRSEC			; 0006h: BC:DE = a sector, written from HSTBUF; A = 0 if it worked
+
+HSTBUF	EQU	0FE00h
+SPI	EQU	0EBh
+CS	EQU	0E7h
+TRIES	EQU	16384			; a card's start: about 2 s of asking (the SD spec allows it 1 s)
+
+KIND:	DEFB	0			; 0 none, 1 addressed by byte, 2 by sector
+
+INIT:	XOR	A
+	LD	(KIND),A
+	LD	A,0FFh			; card deselected: 80 clocks with MOSI high wake it
+	OUT	(CS),A
+	LD	B,10
+INIT1:	OUT	(SPI),A
+	DJNZ	INIT1
+	LD	B,8			; CMD0 until it's idle in SPI mode (R1 01h)
+INIT2:	PUSH	BC
+	LD	A,40h
+	LD	BC,0
+	LD	DE,0
+	LD	L,95h
+	CALL	CMD
+	POP	BC
+	CP	01h
+	JR	Z,INIT3
+	DJNZ	INIT2
+	JP	FAIL			; no card, or no divMMC
+INIT3:	LD	A,48h			; CMD8: SD 2.0?
+	LD	BC,0
+	LD	DE,01AAh
+	LD	L,87h
+	CALL	CMD
+	CP	01h
+	JR	NZ,INITV1		; illegal: SD 1.x or MMC
+	CALL	GET4			; R7: the voltage and the check pattern back
+	LD	A,E
+	CP	0AAh
+	JP	NZ,FAIL
+	LD	BC,4000h		; ACMD41 with HCS until it's ready
+	CALL	ACMD41
+	JP	NZ,FAIL
+	LD	A,7Ah			; CMD58: the OCR's CCS says how it's addressed
+	CALL	CMD0ARG
+	OR	A
+	JP	NZ,FAIL
+	CALL	GET4
+	LD	A,B
+	AND	40h
+	LD	A,2
+	JR	NZ,INITOK
+	JR	INITBY
+INITV1:	LD	BC,0			; SD 1.x: ACMD41 without HCS
+	CALL	ACMD41
+	JR	Z,INITBY
+	LD	HL,TRIES		; an MMC: CMD1 until it's ready
+INITM:	PUSH	HL
+	LD	A,41h
+	CALL	CMD0ARG
+	POP	HL
+	OR	A
+	JR	Z,INITBY
+	DEC	HL
+	LD	A,H
+	OR	L
+	JR	NZ,INITM
+	JP	FAIL
+INITBY:	LD	A,50h			; addressed by byte: CMD16, blocks of 512
+	LD	BC,0
+	LD	DE,512
+	LD	L,0FFh
+	CALL	CMD
+	OR	A
+	JP	NZ,FAIL
+	LD	A,1
+INITOK:	LD	(KIND),A
+	CALL	DESEL
+	LD	C,A
+	XOR	A
+	RET
+
+; CMD55 then ACMD41 (argument BC:0000), until R1 says it's ready (00h); Z if it is, NZ after many tries
+ACMD41:	LD	HL,TRIES
+ACM1:	PUSH	HL
+	PUSH	BC
+	LD	A,77h
+	CALL	CMD0ARG
+	POP	BC
+	PUSH	BC
+	CP	2
+	JR	NC,ACM2			; CMD55 refused: not an SD card
+	LD	A,69h
+	LD	DE,0
+	LD	L,0FFh
+	CALL	CMD
+	OR	A
+	POP	BC
+	POP	HL
+	RET	Z
+	DEC	HL
+	LD	A,H
+	OR	L
+	JR	NZ,ACM1
+	OR	1
+	RET
+ACM2:	POP	BC
+	POP	HL
+	OR	1
+	RET
+
+; A = a command with no argument
+CMD0ARG:
+	LD	BC,0
+	LD	DE,0
+	LD	L,0FFh
+; A = the command (40h + its number), BC:DE its argument, L its CRC byte: sent with the card selected;
+; A = R1, the first byte back that isn't FFh, or FFh if none comes
+CMD:	PUSH	AF
+	LD	A,0FEh
+	OUT	(CS),A
+	LD	A,0FFh			; a byte's gap first
+	OUT	(SPI),A
+	POP	AF
+	OUT	(SPI),A
+	LD	A,B
+	OUT	(SPI),A
+	LD	A,C
+	OUT	(SPI),A
+	LD	A,D
+	OUT	(SPI),A
+	LD	A,E
+	OUT	(SPI),A
+	LD	A,L
+	OUT	(SPI),A
+	LD	B,16
+CMD1:	IN	A,(SPI)
+	CP	0FFh
+	RET	NZ
+	DJNZ	CMD1
+	RET
+
+; the next four bytes, the first in B: BCDE
+GET4:	IN	A,(SPI)
+	LD	B,A
+	IN	A,(SPI)
+	LD	C,A
+	IN	A,(SPI)
+	LD	D,A
+	IN	A,(SPI)
+	LD	E,A
+	RET
+
+DESEL:	PUSH	AF
+	LD	A,0FFh
+	OUT	(CS),A
+	OUT	(SPI),A
+	POP	AF
+	RET
+
+FAIL:	CALL	DESEL
+	LD	A,1
+	LD	C,0
+	RET
+
+; BC:DE = a sector: as the card wants its address (a byte address on the cards addressed by byte)
+ADDR:	LD	A,(KIND)
+	CP	2
+	RET	Z
+	LD	B,C			; x 512: a byte up, then one bit
+	LD	C,D
+	LD	D,E
+	LD	E,0
+	SLA	D
+	RL	C
+	RL	B
+	RET
+
+RDSEC:	CALL	ADDR
+	LD	A,51h			; CMD17: one block
+	LD	L,0FFh
+	CALL	CMD
+	OR	A
+	JP	NZ,FAIL
+	LD	HL,0			; its start token, FEh
+RD1:	IN	A,(SPI)
+	CP	0FEh
+	JR	Z,RD2
+	CP	0FFh
+	JP	NZ,FAIL			; an error token
+	DEC	HL
+	LD	A,H
+	OR	L
+	JR	NZ,RD1
+	JP	FAIL
+RD2:	LD	HL,HSTBUF		; then 512 bytes and the CRC (ignored)
+	LD	BC,SPI			; B = 0: 256 at a time
+	INIR
+	INIR
+	IN	A,(SPI)
+	IN	A,(SPI)
+	CALL	DESEL
+	XOR	A
+	RET
+
+WRSEC:	CALL	ADDR
+	LD	A,58h			; CMD24: one block
+	LD	L,0FFh
+	CALL	CMD
+	OR	A
+	JP	NZ,FAIL
+	LD	A,0FFh			; a byte's gap, the start token, 512 bytes, a CRC
+	OUT	(SPI),A
+	LD	A,0FEh
+	OUT	(SPI),A
+	LD	HL,HSTBUF
+	LD	BC,SPI
+	OTIR
+	OTIR
+	LD	A,0FFh
+	OUT	(SPI),A
+	OUT	(SPI),A
+	LD	B,16			; the data response: xxx0 0101 is accepted
+WR1:	IN	A,(SPI)
+	CP	0FFh
+	JR	NZ,WR2
+	DJNZ	WR1
+	JP	FAIL
+WR2:	AND	1Fh
+	CP	05h
+	JP	NZ,FAIL
+	LD	HL,0			; then busy (00h) until it's written
+WR3:	IN	A,(SPI)
+	OR	A
+	JR	NZ,WR4
+	DEC	HL
+	LD	A,H
+	OR	L
+	JR	NZ,WR3
+	JP	FAIL
+WR4:	CALL	DESEL
+	XOR	A
+	RET

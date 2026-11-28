@@ -59,7 +59,7 @@ WBOOTE:	JP	WBOOT
 	JP	WRITE
 	JP	LISTST
 	JP	SECTRAN
-	JP	XBIOS			; plus3-cpm's own: C = 0 info, 1 put into page 4, 2 call page 4
+	JP	XBIOS			; plus3-cpm's own: A = 0 info, 1 put into page 4, 2 call page 4
 
 ; -- the disk: the +3's 3" disk, 40 tracks of 9 x 512, two of them the system's -----
 DPH0:	DEFW	0, 0, 0, 0		; no sector translation; BDOS scratch
@@ -140,6 +140,8 @@ BOOT2:	LD	A,RUNMAP
 	LD	(UNACNT),A
 	LD	HL,IDLEMAX
 	LD	(IDLE),HL
+	LD	A,1
+	LD	(COLD),A
 	JR	GOCPM
 
 WBOOT:	DI
@@ -167,9 +169,30 @@ GOCPM:	LD	A,0C3h			; JP WBOOTE at 0000h, JP BDOS at 0005h
 	LD	(0006h),HL
 	LD	BC,0080h
 	CALL	SETDMA
-	LD	A,(CDISK)
+	LD	A,(COLD)		; the cold boot's first command: CARD BOOT, if A: has CARD.COM, to put
+	OR	A			; the card's drives in (DR's CCP runs a command left in its buffer)
+	JR	Z,GOCPM1
+	XOR	A
+	LD	(COLD),A
+	LD	C,13			; the disks reset, then a search for it
+	CALL	BDOS
+	LD	DE,CARDFCB
+	LD	C,17
+	CALL	BDOS
+	INC	A
+	JR	Z,GOCPM1
+	LD	HL,CARDCMD
+	LD	DE,CCP+7		; comlen, then combuf
+	LD	BC,CARDCL
+	LDIR
+GOCPM1:	LD	A,(CDISK)
 	LD	C,A
 	JP	CCP
+CARDFCB:
+	DEFB	1, 'CARD    COM', 0, 0, 0, 0
+CARDCMD:
+	DEFB	9, 'CARD BOOT', 0
+CARDCL	EQU	$-CARDCMD
 
 ; -- paging -------------------------------------------------------------------
 SETMAP:	LD	(CURMAP),A		; A = RUNMAP or SCRMAP; the motor bit kept
@@ -514,9 +537,8 @@ CARDHST:
 	LD	(ERFLAG),A
 	RET
 
-; -- plus3-cpm's own entry, for CARD.COM: C = the function -----------------------------
-XBIOS:	LD	A,C
-	OR	A
+; -- plus3-cpm's own entry, for CARD.COM: A = the function (BC and DE may be the driver's) ---------
+XBIOS:	OR	A
 	JR	Z,XINFO
 	DEC	A
 	JR	Z,XPUT
@@ -809,6 +831,7 @@ MON1:	LD	A,04h			; Sense Drive Status until it's ready
 
 ; -- variables (zero in the image) ---------------------------------------------------
 MOTOR:	DEFB	0
+COLD:	DEFB	0			; set by the cold boot until the CCP's first command is placed
 CURMAP:	DEFB	RUNMAP
 SAVSP:	DEFW	0
 IDLE:	DEFW	0

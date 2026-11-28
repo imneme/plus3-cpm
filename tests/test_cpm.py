@@ -120,7 +120,7 @@ class OnAPlus3(unittest.TestCase):
         zx.run(2)
         zx.tap('ENTER')
         self.until('A>#')
-        self.assertIn('A>dir\nA: ASM', cpmrun.screen(zx))
+        self.assertIn('A>dir\nA: ', cpmrun.screen(zx))       # typed whole, and run
 
     def test_4_pip_copies(self):
         self.run_command('pip copy.com=hello.com')
@@ -188,6 +188,214 @@ class PlusThreeDOSReadsIt(unittest.TestCase):
         s = ' '.join(zx.screen_text().split())
         self.assertIn('PIP .COM 8K', s)
         self.assertIn(f'{d.free_k()}K free', s)
+
+
+import datetime        # noqa: E402
+import tempfile        # noqa: E402
+import mkfat           # noqa: E402
+import mkp3d           # noqa: E402
+
+STAMP = datetime.datetime(2026, 11, 28, 12, 0)
+HELLO_TXT = b'Hello from the card: a .P3D on a FAT card, through the divMMC.\r\n'
+BIG = bytes((i * 7919 + (i >> 9) * 31) & 0xFF for i in range(100000))   # tracks 0-2, records past 255
+
+
+def p3d(mb=8, files=()):
+    img = mkp3d.Image(mkp3d.new(mb))
+    for name, data in files:
+        img.put(name, data)
+    return img
+
+
+def card(where, images, fat32=False, size_mb=40, pieces=None):
+    """An SD card image at where/card.img: images maps a path on the card ('CPM/C.P3D') to a .p3d's bytes;
+    pieces maps one of those paths to the clusters it's to be split at (mkfat put --at), the rest whole."""
+    host = Path(where) / 'host'
+    for path, data in images.items():
+        if pieces and path in pieces:
+            continue
+        f = host / path
+        f.parent.mkdir(parents=True, exist_ok=True)
+        f.write_bytes(data)
+    host.mkdir(parents=True, exist_ok=True)
+    img = Path(where) / 'card.img'
+    mkfat.build(str(img), str(host), size_mb, 'P3CPM', fat32, STAMP, False)
+    for path, n in (pieces or {}).items():
+        f = Path(where) / 'loose' / Path(path).name
+        f.parent.mkdir(parents=True, exist_ok=True)
+        f.write_bytes(images[path])
+        vol = mkfat.Volume(str(img))
+        need = -(-len(images[path]) // vol.cb)
+        per = -(-need // n)
+        top = vol.count + 1                     # the last cluster; the volume's end is free
+        at = [top - (n - k) * (per + 8) + 1 for k in range(n)]
+        mkfat.put(str(img), str(f), '/' + str(Path(path).parent), at=at)
+    return img
+
+
+def boot_with(images, cfg=None, kind='sdhc', fat32=False, pieces=None, frames=900):
+    """A machine booted with a card holding images (and CPM.CFG = cfg, if given); its tmp dir kept on it."""
+    t = tempfile.TemporaryDirectory()
+    img = card(t.name, images, fat32=fat32, pieces=pieces) if images is not None else None
+    d, _ = build.disk(cfg=cfg)
+    zx = cpmrun.boot(d.to_edsk(), frames=frames, card=str(img) if img else None, kind=kind)
+    zx._tmp, zx._img = t, img
+    return zx
+
+
+def command(zx, text, prompt='>#', most=1600):
+    cpmrun.type_line(zx, text)
+    for _ in range(most):
+        zx.run(25)
+        if cpmrun.screen(zx).rstrip().endswith(prompt):
+            return cpmrun.screen(zx)
+    raise AssertionError(cpmrun.screen(zx))
+
+
+def mkfat_read(img, path):
+    """A file's bytes off a FAT card image, through mkfat's own reader (not CP/M's)."""
+    vol = mkfat.Volume(str(img))
+    return vol.read_file(vol.lookup(path))
+
+
+@unittest.skipUnless(have_plus3(), "needs omse-ai with its +3 (set OMSE_AI to a checkout of its next branch)")
+class OnACard(unittest.TestCase):
+    """A divMMC (automap off) with a FAT16 card: CARD.COM, run by the cold boot, puts in C: from the default
+    /CPM/C.P3D; CP/M reads and writes it."""
+    @classmethod
+    def setUpClass(cls):
+        cls.tmp = tempfile.TemporaryDirectory()
+        cls.img = card(cls.tmp.name, {'CPM/C.P3D': p3d(8, [('HELLO.TXT', HELLO_TXT), ('BIG.BIN', BIG)]).data})
+        d, _ = build.disk()
+        cls.zx = cpmrun.boot(d.to_edsk(), frames=900, card=str(cls.img))
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.tmp.cleanup()
+
+    def run_command(self, text, prompt='>#'):
+        cpmrun.type_line(self.zx, text)
+        for _ in range(1600):
+            self.zx.run(25)
+            if cpmrun.screen(self.zx).rstrip().endswith(prompt):
+                return cpmrun.screen(self.zx)
+        self.fail(cpmrun.screen(self.zx))
+
+    def test_1_the_cold_boot_puts_c_in(self):
+        self.assertIn('C: /CPM/C.P3D, 8 MB', cpmrun.screen(self.zx))
+
+    def test_2_dir_type_stat(self):
+        self.assertIn('HELLO    TXT', self.run_command('dir c:'))
+        self.assertIn(HELLO_TXT.decode().strip(), self.run_command('type c:hello.txt'))
+        free = (8192 - 16 - 4 - 100)            # the directory's 16K, HELLO.TXT's 4K block, BIG.BIN's 25
+        self.assertIn(f'Bytes Remaining On C: {free}k', self.run_command('stat c:'))
+
+    def test_3_build_and_run_on_c(self):
+        self.run_command('pip c:=a:hello.asm')
+        self.run_command('c:', 'C>#')
+        self.run_command('a:asm hello', 'C>#')
+        self.run_command('a:load hello', 'C>#')
+        self.assertIn('Hello from CP/M on the Spectrum +3!', self.run_command('hello', 'C>#'))
+        self.run_command('a:', 'A>#')
+
+    def test_4_what_cp_m_wrote_reads_back_off_the_card(self):
+        """mkfat finds the .p3d on the card image, mkp3d reads CP/M's files out of it: two other readers."""
+        self.run_command('pip c:copy.asm=a:hello.asm')
+        data = mkfat_read(self.img, '/CPM/C.P3D')
+        img = mkp3d.Image(data)
+        mine = (ROOT / 'disk' / 'HELLO.ASM').read_bytes()
+        got = img.get('COPY.ASM')
+        self.assertEqual(got[:len(mine)], mine)
+        self.assertTrue(all(b == 0x1A for b in got[len(mine):]))
+
+    def test_5_a_file_across_tracks(self):
+        """100K, written by mkp3d, copied by PIP: three of the image's 64K tracks, records past 255."""
+        self.run_command('pip c:big2.bin=c:big.bin')
+        img = mkp3d.Image(mkfat_read(self.img, '/CPM/C.P3D'))
+        self.assertEqual(img.get('BIG2.BIN')[:len(BIG)], BIG)
+
+
+def plus3dos(text):
+    """A file as +3 BASIC's SAVE "CPM.CFG" CODE writes it: a 128-byte PLUS3DOS header with the file's length
+    (header included) at bytes 11-14 and its checksum at 127, then the text, then the record's slack."""
+    h = bytearray(128)
+    h[0:8] = b'PLUS3DOS'
+    h[8], h[9], h[10] = 0x1A, 1, 0
+    h[11:15] = (128 + len(text)).to_bytes(4, 'little')
+    h[15] = 3                                   # CODE
+    h[16:18] = len(text).to_bytes(2, 'little')
+    h[18:20] = (32768).to_bytes(2, 'little')
+    h[127] = sum(h[:127]) & 0xFF
+    body = bytes(h) + text
+    return body + b'Q' * (-len(body) % 128)     # not ^Z: the header's length must be what stops it
+
+
+@unittest.skipUnless(have_plus3(), "needs omse-ai with its +3 (set OMSE_AI to a checkout of its next branch)")
+class CardShapes(unittest.TestCase):
+    def test_fat32(self):
+        zx = boot_with({'CPM/C.P3D': p3d(4, [('HELLO.TXT', HELLO_TXT)]).data}, fat32=True)
+        self.assertIn('C: /CPM/C.P3D, 4 MB', cpmrun.screen(zx))
+        self.assertIn(HELLO_TXT.decode().strip(), command(zx, 'type c:hello.txt'))
+
+    def test_card_kinds_read_and_write(self):
+        """SD 2.0 standard capacity, SD 1.x and an MMC are addressed by byte, not sector."""
+        for kind in ('sdsc', 'sdv1', 'mmc'):
+            with self.subTest(kind=kind):
+                zx = boot_with({'CPM/C.P3D': p3d(1, [('HELLO.TXT', HELLO_TXT)]).data}, kind=kind)
+                self.assertIn('C: /CPM/C.P3D, 1 MB', cpmrun.screen(zx))
+                command(zx, 'pip c:copy.txt=c:hello.txt')
+                self.assertIn(HELLO_TXT.decode().strip(), command(zx, 'type c:copy.txt'))
+                got = mkp3d.Image(mkfat_read(zx._img, '/CPM/C.P3D')).get('COPY.TXT')
+                self.assertEqual(got[:len(HELLO_TXT)], HELLO_TXT)
+
+    def test_cpm_cfg_and_what_it_refuses(self):
+        cfg = (b'; drives for the test\r\n'
+               b'D: /cpm/sub/work.p3d   ; a folder down, and lower case\r\n'
+               b'E: /CPM/NONE.P3D\r\n'
+               b'F: /CPM/BIG.P3D\r\n'
+               b'G: /CPM/BITS.P3D\r\n'
+               b'H: /CPM/JUNK.P3D\r\n'
+               b'I: /CPM/SUB/WORK.P3D\r\n'
+               b'B: /CPM/FLOPPY.P3D\r\n'
+               b'Z: /CPM/ZED.P3D\r\n'
+               b'J: /CPM/TOOLONGNAME.P3D\r\n\x1a')
+        zx = boot_with({'CPM/SUB/WORK.P3D': p3d(2, [('HELLO.TXT', HELLO_TXT)]).data,
+                        'CPM/BIG.P3D': mkp3d.new(16),
+                        'CPM/BITS.P3D': p3d(1).data,
+                        'CPM/JUNK.P3D': bytes(range(256)) * 4096}, cfg=cfg, pieces={'CPM/BITS.P3D': 2})
+        s = cpmrun.screen(zx)
+        for line in ('D: /cpm/sub/work.p3d, 2 MB',
+                     'E: /CPM/NONE.P3D: not on the card.',
+                     'F: /CPM/BIG.P3D: over 8 MB',
+                     'G: /CPM/BITS.P3D: in pieces.',
+                     'H: /CPM/JUNK.P3D: not a .P3D',
+                     'I: /CPM/SUB/WORK.P3D: already a drive.',
+                     'J: /CPM/TOOLONGNAME.P3D: not an 8.3 path.',
+                     "CPM.CFG: A: and B: are the floppies",
+                     "CPM.CFG: a line that isn't a drive letter and a path."):
+            self.assertIn(line, s)
+        self.assertIn(HELLO_TXT.decode().strip(), command(zx, 'type d:hello.txt'))
+        self.assertIn('Bdos Err On E: Select', command(zx, 'dir e:', '#', most=200))
+
+    def test_cpm_cfg_saved_from_basic(self):
+        zx = boot_with({'CPM/WORK.P3D': p3d(1, [('HELLO.TXT', HELLO_TXT)]).data},
+                       cfg=plus3dos(b'D: /CPM/WORK.P3D\r\n'))
+        s = cpmrun.screen(zx)
+        self.assertIn('D: /CPM/WORK.P3D, 1 MB', s)
+        self.assertNotIn('CPM.CFG:', s)
+
+    def test_no_card(self):
+        """No divMMC: the cold boot's CARD says nothing; run by hand, it says there's no card."""
+        zx = boot_with(None)
+        self.assertNotIn('CARD', cpmrun.screen(zx))
+        self.assertIn('CARD: no card', command(zx, 'card'))
+
+    def test_run_again_by_hand(self):
+        zx = boot_with({'CPM/C.P3D': p3d(1, [('HELLO.TXT', HELLO_TXT)]).data})
+        command(zx, 'c:', 'C>#')
+        s = command(zx, 'a:card', 'C>#')
+        self.assertEqual(s.count('C: /CPM/C.P3D, 1 MB'), 2)
+        self.assertIn('C: HELLO    TXT', command(zx, 'dir', 'C>#'))
 
 
 if __name__ == '__main__':

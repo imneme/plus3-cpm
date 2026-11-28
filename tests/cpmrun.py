@@ -81,9 +81,13 @@ def type_line(zx, text, enter=True):
         zx.run(3)
 
 
-def boot(disk, frames=600, b=None):
-    """A +3 with `disk` in A: (and with b, a second drive with that disk in B:), the Loader run."""
+def boot(disk, frames=600, b=None, card=None, kind='sdhc'):
+    """A +3 with `disk` in A: (and with b, a second drive with that disk in B:), the Loader run. card: an SD
+    card image (a path, written to) in a divMMC with its automap off (the EEPROM jumper set for writing), as
+    plus3-cpm needs; kind is the card's (sdhc, sdsc, sdv1 or mmc)."""
     zx = Speccy(model='+3', boot_frames=0)
+    if card is not None:
+        zx.fit_divmmc(None, card=card, writable=True, write_protect=False, kind=kind, boot_frames=0)
     if b is not None:
         zx.fit_fdd(drives=2)
         zx.insert_disk(b, drive='b')

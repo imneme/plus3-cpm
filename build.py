@@ -13,7 +13,8 @@ What goes in:
   - the console font (font/tom-thumb.bdf, through tools/font4x8.py);
   - the BIOS (src/bios.z80, F200h), its console module (src/cons.z80, page 7) and the bootstrap
     (src/boot.z80) through sjasmplus;
-  - DR's utilities (dr/bin) and disk/HELLO.ASM, unless --plain.
+  - DR's utilities (dr/bin), disk/HELLO.ASM, CARD.COM (src/card.z80, with src/drv.z80) and disk/CPM.CFG,
+    unless --plain.
 The disk: the +3's 40 tracks of sectors 1-9, two reserved tracks, track 0 sector 1 the bootstrap (its bytes
 summing to 3, so the +3's Loader runs it), the rest of tracks 0 and 1 the system (DC00h-FDFFh), then the
 files. Needs Python 3 and sjasmplus (https://github.com/z00m128/sjasmplus), the Z80 assembler Barleycorn uses.
@@ -92,13 +93,25 @@ def system(diag=False):
     return bytes(image), boot, len(bios)
 
 
-def disk(files=(), plain=False, diag=False):
+def card_com():
+    """CARD.COM, carrying the card driver (src/drv.z80) it puts in page 4."""
+    BUILD.mkdir(exist_ok=True)
+    assemble(ROOT / 'src' / 'drv.z80', BUILD / 'drv.bin')
+    return assemble(ROOT / 'src' / 'card.z80', BUILD / 'CARD.COM')
+
+
+def disk(files=(), plain=False, diag=False, cfg=None):
+    """cfg: CPM.CFG's bytes, instead of disk/CPM.CFG."""
     image, boot, nbios = system(diag)
     d = p3dsk.Disk.plus3(reserved=2)
     d.set_boot(boot[16:])                       # set_boot writes the disk specification itself
     for k, (c, r) in enumerate([(0, r) for r in range(2, 10)] + [(1, r) for r in range(1, 10)]):
         d.find(c, 0, r).data[:] = image[512 * k:512 * (k + 1)]
     extra = [] if plain else sorted((ROOT / 'dr' / 'bin').glob('*.COM')) + [ROOT / 'disk' / 'HELLO.ASM']
+    if not plain:
+        card_com()
+        extra.append(BUILD / 'CARD.COM')
+        d.put('CPM.CFG', cfg if cfg is not None else (ROOT / 'disk' / 'CPM.CFG').read_bytes(), header=False)
     for f in extra + [Path(f) for f in files]:
         d.put(f.name.upper(), f.read_bytes(), header=False)
     return d, nbios

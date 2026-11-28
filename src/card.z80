@@ -1,0 +1,1335 @@
+; card.z80: CARD.COM, which puts .p3d drive images on a divMMC's SD card in as drives C: to P:.
+;
+; Written by Fern (Speccy-Zone), 28 November 2026, at Melissa O'Neill's asking: one CP/M for the +3's floppies
+; and a divMMC's card. The cold boot runs it (as CARD BOOT) when it's on A:; run it again after changing
+; CPM.CFG, or the card, to put the drives in afresh.
+;
+; What it does:
+;   1. finds plus3-cpm's BIOS (its 18th entry, XBIOS, and the card control block it gives);
+;   2. puts the card driver (drv.z80, carried here) into RAM page 4, and wakes the card;
+;   3. reads A:CPM.CFG: lines of a drive letter (C to P), a colon and a path on the card, like
+;          C: /CPM/C.P3D
+;      with ; starting a comment. (Saved from +3 BASIC, with SAVE "CPM.CFG" CODE, it starts with a
+;      PLUS3DOS header, which is skipped.) If it names no drives, or isn't there, it looks for /CPM/C.P3D
+;      to /CPM/P.P3D, for drives C: to P:;
+;   4. finds each file through the card's FAT16 or FAT32 (8.3 names; the first partition, or a card with
+;      none), checks it's in one piece (CP/M reads it by sector, under the FAT's nose), and that it's a .p3d
+;      CP/M 2.2 can use (8 MB at most); and
+;   5. builds each drive's DPH, DPB and allocation vector in the BIOS's pool, and says what it put in.
+; The divMMC's automap must be off (its EEPROM jumper set for writing): README.md.
+
+	ORG	0100h
+
+BDOS	EQU	0005h
+HSTBUF	EQU	0FE00h
+D_INIT	EQU	0000h			; the driver's entries, in page 4 (at 0000h in screen mode)
+D_READ	EQU	0003h
+NCARD	EQU	14
+CFGMAX	EQU	16			; CPM.CFG: records read at most (2K)
+
+START:	LD	SP,STACK
+	LD	A,(0081h)		; CARD BOOT: the cold boot's, quiet if there's no card
+	CP	' '
+	JR	NZ,ST0
+	LD	A,(0082h)
+ST0:	CP	'B'
+	JR	NZ,ST1
+	LD	A,1
+	LD	(QUIET),A
+ST1:	LD	HL,(0001h)		; WBOOT's entry, BIOS + 3; XBIOS is the 18th, BIOS + 51
+	LD	DE,48
+	ADD	HL,DE
+	LD	A,(HL)
+	CP	0C3h
+	JP	NZ,NOTOURS
+	LD	(XBV+1),HL
+	XOR	A
+	CALL	XBV			; HL = the card control block
+	LD	A,(HL)
+	CP	'P'
+	JP	NZ,NOTOURS
+	INC	HL
+	LD	A,(HL)
+	CP	'3'
+	JP	NZ,NOTOURS
+	INC	HL
+	LD	A,(HL)
+	CP	1
+	JP	NZ,NOTOURS
+	INC	HL
+	LD	DE,POOL			; POOL, POOLEND, CDPH, CBASE, DIRBUF
+	LD	BC,10
+	LDIR
+	LD	HL,(POOL)
+	LD	(POOLP),HL
+	CALL	READCFG			; first, while the BDOS may still select the current drive (C:, say)
+	LD	HL,(CDPH)		; no card drives until this run puts them in
+	LD	B,2*NCARD
+	CALL	ZEROB
+	LD	HL,(CBASE)
+	LD	B,4*NCARD
+	CALL	ZEROB
+
+	LD	HL,DRV			; the driver into page 4
+	LD	DE,DRVLEN
+	LD	A,D
+	OR	E
+	JP	Z,NOTOURS
+	EX	DE,HL
+	LD	B,H
+	LD	C,L			; BC = its length (under 512)
+	LD	HL,D_INIT		; HL = where, DE = from
+	LD	A,1
+	CALL	XBV
+	LD	HL,D_INIT		; the card woken
+	LD	A,2
+	CALL	XBV
+	OR	A
+	JR	Z,ST2
+	LD	A,(QUIET)
+	OR	A
+	JP	NZ,FINISH
+	LD	DE,M_NOCARD
+	CALL	PRMSG
+	JP	FINISH
+ST2:	CALL	MOUNTFS
+	JP	NZ,FINISH
+	LD	A,(NENT)
+	OR	A
+	JR	Z,ST5
+	LD	HL,ENTS
+ST3:	PUSH	AF
+	PUSH	HL
+	LD	A,(HL)
+	LD	(DRVL),A
+	INC	HL
+	LD	E,(HL)
+	INC	HL
+	LD	D,(HL)
+	LD	(PATH),DE
+	CALL	ONEDRIVE
+	POP	HL
+	INC	HL
+	INC	HL
+	INC	HL
+	POP	AF
+	DEC	A
+	JR	NZ,ST3
+ST5:	LD	A,(NMOUNT)
+	OR	A
+	JR	NZ,FINISH
+	LD	A,(QUIET)
+	OR	A
+	JR	NZ,FINISH
+	LD	DE,M_NONE
+	CALL	PRMSG
+
+FINISH:	LD	A,(0004h)		; the current drive gone? A: then
+	AND	0Fh
+	CP	2
+	JR	C,FIN1
+	SUB	2
+	ADD	A,A
+	LD	E,A
+	LD	D,0
+	LD	HL,(CDPH)
+	ADD	HL,DE
+	LD	A,(HL)
+	INC	HL
+	OR	(HL)
+	JR	NZ,FIN1
+	LD	A,(0004h)
+	AND	0F0h
+	LD	(0004h),A
+FIN1:	LD	C,13			; the disks reset, so the BDOS logs the new ones in
+	CALL	BDOS
+	JP	0
+
+NOTOURS:
+	LD	DE,M_NOTOURS
+	CALL	PRMSG
+	JP	0
+
+XBV:	JP	0			; plus3-cpm's XBIOS, once found
+
+; -- CPM.CFG ----------------------------------------------------------------------
+READCFG:
+	LD	DE,CFGFCB
+	LD	C,15			; open
+	CALL	BDOS
+	INC	A
+	JP	Z,DEFAULTS
+	LD	HL,CFGBUF
+	LD	B,CFGMAX
+RC1:	PUSH	BC
+	PUSH	HL
+	EX	DE,HL
+	LD	C,26			; DMA
+	CALL	BDOS
+	LD	DE,CFGFCB
+	LD	C,20			; read the next record
+	CALL	BDOS
+	POP	HL
+	POP	BC
+	OR	A
+	JR	NZ,RC2
+	LD	DE,128
+	ADD	HL,DE
+	DJNZ	RC1
+RC2:	LD	(HL),0			; the end of what was read
+	LD	DE,0080h
+	LD	C,26
+	CALL	BDOS
+	LD	HL,CFGBUF		; from +3 BASIC: a PLUS3DOS header, and the length inside it
+	LD	DE,P3HDR
+	LD	B,8
+RC3:	LD	A,(DE)
+	CP	(HL)
+	JR	NZ,RC5
+	INC	HL
+	INC	DE
+	DJNZ	RC3
+	LD	HL,(CFGBUF+11)		; the file's length, the header's 128 included
+	LD	DE,128
+	OR	A
+	SBC	HL,DE
+	LD	DE,CFGMAX*128-128
+	PUSH	HL
+	OR	A
+	SBC	HL,DE
+	POP	HL
+	JR	C,RC4
+	EX	DE,HL
+RC4:	LD	DE,CFGBUF+128
+	ADD	HL,DE
+	LD	(HL),0
+	EX	DE,HL
+	JR	RC6
+RC5:	LD	HL,CFGBUF
+RC6:	CALL	PARSE
+	LD	A,(NENT)
+	OR	A
+	RET	NZ
+DEFAULTS:				; no drives named: /CPM/C.P3D to /CPM/P.P3D, those there
+	LD	A,1
+	LD	(DEFLT),A
+	LD	HL,DEFPATH
+	LD	DE,ENTS
+	LD	C,'C'
+DF1:	LD	A,C
+	LD	(DE),A
+	INC	DE
+	LD	A,L
+	LD	(DE),A
+	INC	DE
+	LD	A,H
+	LD	(DE),A
+	INC	DE
+	PUSH	DE
+	LD	DE,DEFTPL		; "/CPM/x.P3D",0
+	EX	DE,HL
+	PUSH	BC
+	LD	BC,11
+	LDIR
+	POP	BC
+	EX	DE,HL
+	PUSH	HL
+	LD	DE,-6
+	ADD	HL,DE
+	LD	(HL),C			; the x
+	POP	HL
+	POP	DE
+	INC	C
+	LD	A,C
+	CP	'P'+1
+	JR	C,DF1
+	LD	A,NCARD
+	LD	(NENT),A
+	RET
+
+; HL = CPM.CFG's text, 0 (or ^Z) at its end: drives into ENTS (letter, path address; each path 0-ended)
+PARSE:
+PA1:	LD	A,(HL)
+	OR	A
+	RET	Z
+	CP	1Ah
+	RET	Z
+	CP	' '+1			; spaces, tabs, line ends
+	JR	C,PANEXT
+	CP	';'
+	JR	Z,PASKIP
+	AND	0DFh
+	CP	'A'
+	JR	C,PABAD
+	CP	'P'+1
+	JR	NC,PABAD
+	LD	C,A
+	INC	HL
+	LD	A,(HL)
+	CP	':'
+	JR	NZ,PA2
+	INC	HL
+PA2:	LD	A,(HL)			; spaces before the path
+	CP	' '
+	JR	Z,PA2A
+	CP	9
+	JR	NZ,PA3
+PA2A:	INC	HL
+	JR	PA2
+PA3:	LD	A,C
+	CP	'C'
+	JR	C,PAFLOP
+	LD	D,H			; DE = the path's start
+	LD	E,L
+PA4:	LD	A,(HL)			; to its end
+	CP	' '+1
+	JR	C,PA5
+	CP	';'
+	JR	Z,PA5
+	INC	HL
+	JR	PA4
+PA5:	PUSH	AF
+	LD	(HL),0
+	LD	A,(NENT)
+	CP	NCARD
+	JR	NC,PA6
+	PUSH	HL
+	PUSH	DE
+	LD	L,A			; ENTS + 3 x NENT
+	LD	H,0
+	LD	D,H
+	LD	E,L
+	ADD	HL,HL
+	ADD	HL,DE
+	LD	DE,ENTS
+	ADD	HL,DE
+	LD	(HL),C
+	INC	HL
+	POP	DE
+	LD	(HL),E
+	INC	HL
+	LD	(HL),D
+	POP	HL
+	LD	A,(NENT)
+	INC	A
+	LD	(NENT),A
+PA6:	POP	AF			; what ended the path
+	OR	A
+	RET	Z
+	CP	1Ah
+	RET	Z
+	INC	HL
+	CP	13
+	JR	Z,PA1
+	CP	10
+	JR	Z,PA1			; a space, a tab or a ;: the rest of the line is ignored
+PASKIP:	LD	A,(HL)			; to the line's end
+	OR	A
+	RET	Z
+	CP	1Ah
+	RET	Z
+	CP	10
+	JR	Z,PANEXT
+	CP	13
+	JR	Z,PANEXT
+	INC	HL
+	JR	PASKIP
+PANEXT:	INC	HL
+	JP	PA1
+PAFLOP:	PUSH	HL
+	LD	DE,M_FLOPPY
+	CALL	PRMSG
+	POP	HL
+	JR	PASKIP
+PABAD:	PUSH	HL
+	LD	DE,M_BADLINE
+	CALL	PRMSG
+	POP	HL
+	JR	PASKIP
+
+; -- the card's FAT ---------------------------------------------------------------------
+; Z if it's FAT16 or FAT32 and its numbers are known; NZ (said) if not
+MOUNTFS:
+	LD	HL,PART
+	CALL	ZERO4
+	LD	HL,PART			; sector 0: a boot sector already (a card with no partitions)? or the MBR
+	LD	DE,SECBUF
+	CALL	RDTO
+	JP	NZ,CARDBAD
+	CALL	ISBPB
+	JR	Z,MF2
+	LD	A,(SECBUF+1FEh)
+	CP	55h
+	JP	NZ,NOTFAT
+	LD	HL,SECBUF+1C6h		; the first partition's start
+	LD	DE,PART
+	LD	BC,4
+	LDIR
+	LD	HL,PART
+	LD	DE,SECBUF
+	CALL	RDTO
+	JP	NZ,CARDBAD
+	CALL	ISBPB
+	JP	NZ,NOTFAT
+MF2:	LD	A,(SECBUF+13)		; sectors a cluster: as a shift
+	LD	B,0
+MF3:	RRCA
+	JR	C,MF4
+	INC	B
+	JR	MF3
+MF4:	LD	A,B
+	LD	(SPCSH),A
+	LD	A,(SECBUF+13)
+	LD	(SPC),A
+	LD	HL,PART			; the FAT: after the reserved sectors
+	LD	DE,FATLBA
+	LD	BC,4
+	LDIR
+	LD	DE,(SECBUF+14)
+	LD	HL,FATLBA
+	CALL	ADD16
+	LD	HL,FATSZ
+	CALL	ZERO4
+	LD	HL,(SECBUF+22)		; FATSz16: 0 on FAT32
+	LD	A,H
+	OR	L
+	JR	Z,MF32
+	LD	(FATSZ),HL
+	XOR	A
+	LD	(FAT32),A
+	LD	HL,FATLBA		; FAT16: the root directory after the FATs, then the data
+	LD	DE,ROOTLBA
+	LD	BC,4
+	LDIR
+	CALL	ADDFATS
+	LD	HL,(SECBUF+17)		; root entries / 16 = its sectors
+	LD	B,4
+MF5:	SRL	H
+	RR	L
+	DJNZ	MF5
+	LD	(ROOTSECS),HL
+	LD	HL,ROOTLBA
+	LD	DE,DATALBA
+	LD	BC,4
+	LDIR
+	LD	DE,(ROOTSECS)
+	LD	HL,DATALBA
+	CALL	ADD16
+	LD	HL,ROOTCLUS
+	CALL	ZERO4
+	XOR	A
+	RET
+MF32:	LD	HL,SECBUF+36		; FAT32: the data straight after the FATs, the root a cluster chain
+	LD	DE,FATSZ
+	LD	BC,4
+	LDIR
+	LD	A,1
+	LD	(FAT32),A
+	LD	HL,FATLBA
+	LD	DE,ROOTLBA
+	LD	BC,4
+	LDIR
+	CALL	ADDFATS
+	LD	HL,ROOTLBA
+	LD	DE,DATALBA
+	LD	BC,4
+	LDIR
+	LD	HL,SECBUF+44
+	LD	DE,ROOTCLUS
+	LD	BC,4
+	LDIR
+	XOR	A
+	RET
+ADDFATS:				; ROOTLBA += FATSZ x the number of FATs (1 or 2)
+	LD	A,(SECBUF+16)
+	LD	B,A
+AF1:	PUSH	BC
+	LD	HL,ROOTLBA
+	LD	DE,FATSZ
+	CALL	ADD32
+	POP	BC
+	DJNZ	AF1
+	RET
+
+; Z if SECBUF is a FAT boot sector: a jump, 512-byte sectors, reserved sectors, one or two FATs
+ISBPB:	LD	A,(SECBUF)
+	CP	0EBh
+	JR	Z,IB1
+	CP	0E9h
+	RET	NZ
+IB1:	LD	HL,(SECBUF+11)
+	LD	DE,512
+	OR	A
+	SBC	HL,DE
+	RET	NZ
+	LD	HL,(SECBUF+14)
+	LD	A,H
+	OR	L
+	JR	Z,IBNO
+	LD	A,(SECBUF+16)
+	DEC	A
+	CP	2
+	JR	NC,IBNO
+	LD	A,(SECBUF+13)
+	OR	A
+	JR	Z,IBNO
+	XOR	A
+	RET
+IBNO:	OR	1
+	RET
+
+NOTFAT:	LD	DE,M_NOTFAT
+	CALL	PRMSG
+	OR	1
+	RET
+CARDBAD:
+	LD	DE,M_CARDBAD
+	CALL	PRMSG
+	OR	1
+	RET
+
+; NXT = the FAT's entry for CLUS. Z if it's another cluster; NZ at the chain's end (A = 1) or if the card
+; couldn't be read or the entry makes no sense (A = 2)
+FATNEXT:
+	LD	HL,CLUS
+	LD	DE,TMPS
+	LD	BC,4
+	LDIR
+	LD	A,(FAT32)
+	OR	A
+	LD	B,8			; FAT16: 256 entries a sector; FAT32: 128
+	JR	Z,FN1
+	LD	B,7
+FN1:	LD	HL,TMPS
+	CALL	SHR32
+	LD	HL,TMPS
+	LD	DE,FATLBA
+	CALL	ADD32
+	LD	HL,TMPS
+	LD	DE,FATCUR
+	CALL	EQ32
+	JR	Z,FN2
+	LD	HL,TMPS
+	LD	DE,FATCUR
+	LD	BC,4
+	LDIR
+	LD	HL,FATCUR
+	LD	DE,FATBUF
+	CALL	RDTO
+	JR	Z,FN2
+	LD	HL,FATCUR		; nothing cached after all
+	LD	B,4
+	LD	A,0FFh
+FN1A:	LD	(HL),A
+	INC	HL
+	DJNZ	FN1A
+	LD	A,2
+	OR	A
+	RET
+FN2:	LD	A,(CLUS)
+	LD	L,A
+	LD	H,0
+	LD	A,(FAT32)
+	OR	A
+	JR	NZ,FN32
+	ADD	HL,HL			; FAT16
+	LD	DE,FATBUF
+	ADD	HL,DE
+	LD	DE,NXT
+	LDI
+	LDI
+	XOR	A
+	LD	(NXT+2),A
+	LD	(NXT+3),A
+	LD	A,(NXT+1)		; FFF8h and up: the end
+	CP	0FFh
+	JR	NZ,FNCHK
+	LD	A,(NXT)
+	CP	0F8h
+	JR	NC,FNEND
+	JR	FNCHK
+FN32:	LD	A,L
+	AND	7Fh
+	LD	L,A
+	ADD	HL,HL
+	ADD	HL,HL
+	LD	DE,FATBUF
+	ADD	HL,DE
+	LD	DE,NXT
+	LD	BC,4
+	LDIR
+	LD	A,(NXT+3)		; 28 bits; 0FFFFFF8h and up: the end
+	AND	0Fh
+	LD	(NXT+3),A
+	CP	0Fh
+	JR	NZ,FNCHK
+	LD	A,(NXT+2)
+	LD	HL,NXT+1
+	AND	(HL)
+	CP	0FFh
+	JR	NZ,FNCHK
+	LD	A,(NXT)
+	CP	0F8h
+	JR	NC,FNEND
+FNCHK:	LD	A,(NXT+3)		; 0 or 1: free or reserved, not a chain's next
+	LD	HL,NXT+2
+	OR	(HL)
+	DEC	HL
+	OR	(HL)
+	JR	NZ,FNOK
+	LD	A,(NXT)
+	CP	2
+	JR	C,FNBAD
+FNOK:	XOR	A
+	RET
+FNEND:	LD	A,1
+	OR	A
+	RET
+FNBAD:	LD	A,2
+	OR	A
+	RET
+
+; TMPL = the first sector of cluster CLUS
+C2L:	LD	HL,CLUS
+	LD	DE,TMPL
+	LD	BC,4
+	LDIR
+	LD	HL,TMPL
+	LD	A,(HL)
+	SUB	2
+	LD	(HL),A
+	LD	B,3
+C2L1:	INC	HL
+	LD	A,(HL)
+	SBC	A,0
+	LD	(HL),A
+	DJNZ	C2L1
+	LD	A,(SPCSH)
+	OR	A
+	JR	Z,C2L2
+	LD	B,A
+	LD	HL,TMPL
+	CALL	SHL32
+C2L2:	LD	HL,TMPL
+	LD	DE,DATALBA
+	JP	ADD32
+
+; a directory: DCLUS its first cluster (0: FAT16's root). DIROPEN starts it; DIRREAD reads its next sector
+; into SECBUF, NZ at its end (A = 1) or on a card error (A = 2)
+DIROPEN:
+	LD	HL,DCLUS
+	CALL	ISZERO
+	JR	NZ,DO1
+	LD	HL,ROOTLBA
+	LD	DE,DSEC
+	LD	BC,4
+	LDIR
+	LD	HL,(ROOTSECS)
+	LD	(DLEFT),HL
+	RET
+DO1:	LD	HL,DCLUS
+	LD	DE,CLUS
+	LD	BC,4
+	LDIR
+	CALL	C2L
+	LD	HL,TMPL
+	LD	DE,DSEC
+	LD	BC,4
+	LDIR
+	LD	A,(SPC)
+	LD	L,A
+	LD	H,0
+	LD	(DLEFT),HL
+	RET
+DIRREAD:
+	LD	HL,(DLEFT)
+	LD	A,H
+	OR	L
+	JR	NZ,DR2
+	LD	HL,DCLUS		; this cluster done: the next, unless it's FAT16's root
+	CALL	ISZERO
+	JR	Z,DREND
+	LD	HL,DCLUS
+	LD	DE,CLUS
+	LD	BC,4
+	LDIR
+	CALL	FATNEXT
+	RET	NZ
+	LD	HL,NXT
+	LD	DE,DCLUS
+	LD	BC,4
+	LDIR
+	CALL	DO1
+DR2:	LD	HL,(DLEFT)
+	DEC	HL
+	LD	(DLEFT),HL
+	LD	HL,DSEC
+	LD	DE,SECBUF
+	CALL	RDTO
+	JR	NZ,DRERR
+	LD	HL,DSEC
+	CALL	INC32
+	XOR	A
+	RET
+DREND:	LD	A,1
+	OR	A
+	RET
+DRERR:	LD	A,2
+	OR	A
+	RET
+
+; TGT (11 bytes, 8.3) looked for in the directory DCLUS: Z if found (FCLUS, FSIZE, FATTR), else NZ with
+; A = 1 (not there) or 2 (a card error)
+FIND:	CALL	DIROPEN
+FI1:	CALL	DIRREAD
+	RET	NZ
+	LD	IX,SECBUF
+	LD	B,16
+FI2:	LD	A,(IX+0)
+	OR	A
+	JR	Z,FINOT			; the directory's end
+	CP	0E5h
+	JR	Z,FI3
+	LD	A,(IX+11)
+	CP	0Fh			; a long name's piece
+	JR	Z,FI3
+	AND	08h			; the volume label
+	JR	NZ,FI3
+	PUSH	BC
+	PUSH	IX
+	POP	HL
+	LD	DE,TGT
+	LD	B,11
+FI4:	LD	A,(DE)
+	CP	(HL)
+	JR	NZ,FI5
+	INC	HL
+	INC	DE
+	DJNZ	FI4
+	POP	BC
+	LD	A,(IX+11)
+	LD	(FATTR),A
+	LD	A,(IX+26)
+	LD	(FCLUS),A
+	LD	A,(IX+27)
+	LD	(FCLUS+1),A
+	LD	A,(IX+20)
+	LD	(FCLUS+2),A
+	LD	A,(IX+21)
+	LD	(FCLUS+3),A
+	PUSH	IX
+	POP	HL
+	LD	DE,28
+	ADD	HL,DE
+	LD	DE,FSIZE
+	LD	BC,4
+	LDIR
+	XOR	A
+	RET
+FI5:	POP	BC
+FI3:	LD	DE,32
+	ADD	IX,DE
+	DJNZ	FI2
+	JR	FI1
+FINOT:	LD	A,1
+	OR	A
+	RET
+
+; PATH (0-ended) found from the root: A = 0 (FCLUS, FSIZE, FATTR), 1 not there, 2 a card error, 3 not a
+; name this can look for (8.3 only)
+RESOLVE:
+	LD	HL,ROOTCLUS
+	LD	DE,DCLUS
+	LD	BC,4
+	LDIR
+	LD	HL,(PATH)
+	LD	A,(HL)
+	CP	'/'
+	JR	Z,RS0
+	CP	5Ch
+	JR	NZ,RS1
+RS0:	INC	HL
+RS1:	CALL	MKNAME
+	JR	NZ,RSBAD
+	PUSH	HL
+	CALL	FIND
+	POP	HL
+	RET	NZ
+	LD	A,(HL)
+	OR	A
+	RET	Z			; the last part: found
+	INC	HL			; a separator: that was a directory
+	LD	A,(FATTR)
+	AND	10h
+	JR	Z,RSNOT
+	LD	DE,DCLUS
+	PUSH	HL
+	LD	HL,FCLUS
+	LD	BC,4
+	LDIR
+	POP	HL
+	JR	RS1
+RSNOT:	LD	A,1
+	RET
+RSBAD:	LD	A,3
+	RET
+
+; HL = a path's part: TGT = its 8.3 name, upper case and padded; HL left at the / or \ or 0 after it. NZ if
+; it isn't an 8.3 name
+MKNAME:	PUSH	HL
+	LD	HL,TGT
+	LD	B,11
+MK0:	LD	(HL),' '
+	INC	HL
+	DJNZ	MK0
+	POP	HL
+	LD	DE,TGT
+	LD	B,9			; 8 and one over
+	LD	C,0			; characters taken
+MK1:	CALL	MKEND
+	JR	Z,MKDONE
+	CP	'.'
+	JR	Z,MKEXT
+	DEC	B
+	JR	Z,MKBAD
+	CALL	UPPER
+	LD	(DE),A
+	INC	DE
+	INC	HL
+	INC	C
+	JR	MK1
+MKEXT:	INC	HL
+	LD	DE,TGT+8
+	LD	B,4
+MK2:	CALL	MKEND
+	JR	Z,MKDONE
+	DEC	B
+	JR	Z,MKBAD
+	CALL	UPPER
+	LD	(DE),A
+	INC	DE
+	INC	HL
+	JR	MK2
+MKDONE:	LD	A,C
+	OR	A
+	JR	Z,MKBAD
+	XOR	A
+	RET
+MKBAD:	OR	1
+	RET
+MKEND:	LD	A,(HL)			; Z at a part's end
+	OR	A
+	RET	Z
+	CP	'/'
+	RET	Z
+	CP	5Ch
+	RET
+UPPER:	CP	'a'
+	RET	C
+	CP	'z'+1
+	RET	NC
+	AND	0DFh
+	RET
+
+; -- one drive: DRVL its letter, PATH its file ------------------------------------------------
+ONEDRIVE:
+	CALL	RESOLVE
+	OR	A
+	JR	Z,OD1
+	CP	1
+	JR	NZ,OD0
+	LD	A,(DEFLT)		; not there: said, unless it was only a default looked for
+	OR	A
+	RET	NZ
+	LD	DE,M_NOTTHERE
+	JP	SAYIT
+OD0:	CP	3
+	LD	DE,M_BADNAME
+	JP	Z,SAYIT
+	LD	DE,M_CARDERR
+	JP	SAYIT
+OD1:	LD	A,(FATTR)
+	AND	10h
+	LD	DE,M_ISDIR
+	JP	NZ,SAYIT
+	LD	HL,FCLUS		; an empty file has no cluster
+	CALL	ISZERO
+	LD	DE,M_NOTP3D
+	JP	Z,SAYIT
+	LD	HL,FCLUS		; in one piece?
+	LD	DE,CLUS
+	LD	BC,4
+	LDIR
+OD2:	CALL	FATNEXT
+	JR	Z,OD3
+	CP	1
+	JR	Z,OD4			; the end: one piece
+	LD	DE,M_CARDERR
+	JP	SAYIT
+OD3:	LD	HL,CLUS
+	CALL	INC32
+	LD	HL,CLUS
+	LD	DE,NXT
+	CALL	EQ32
+	LD	DE,M_PIECES
+	JP	NZ,SAYIT
+	JR	OD2
+OD4:	LD	A,(NMOUNT)		; another drive on the same file?
+	OR	A
+	JR	Z,OD6
+	LD	B,A
+	LD	DE,MNTCL
+OD5:	PUSH	BC
+	PUSH	DE
+	LD	HL,FCLUS
+	CALL	EQ32
+	POP	DE
+	POP	BC
+	JP	Z,ODTWICE
+	LD	HL,4
+	ADD	HL,DE
+	EX	DE,HL
+	DJNZ	OD5
+OD6:	LD	HL,FCLUS		; its header
+	LD	DE,CLUS
+	LD	BC,4
+	LDIR
+	CALL	C2L
+	LD	HL,TMPL
+	LD	DE,SECBUF
+	CALL	RDTO
+	LD	DE,M_CARDERR
+	JP	NZ,SAYIT
+	LD	HL,SECBUF		; "P3D", 1Ah, and the checksum of bytes 4-47 in 511
+	LD	DE,P3DSIG
+	CALL	EQ32
+	LD	DE,M_NOTP3D
+	JP	NZ,SAYIT
+	LD	HL,SECBUF+4
+	LD	B,44
+	XOR	A
+OD7:	ADD	A,(HL)
+	INC	HL
+	DJNZ	OD7
+	LD	HL,SECBUF+511
+	CP	(HL)
+	JP	NZ,SAYIT
+	LD	HL,(SECBUF+4)		; SPT 512, OFF 0, PSH 2, BSH 3 or more: the shape this BIOS reads
+	LD	BC,512
+	OR	A
+	SBC	HL,BC
+	LD	DE,M_SHAPE
+	JP	NZ,SAYIT
+	LD	HL,(SECBUF+4+13)
+	LD	A,H
+	OR	L
+	JP	NZ,SAYIT
+	LD	A,(SECBUF+4+15)
+	CP	2
+	JP	NZ,SAYIT
+	LD	A,(SECBUF+4+2)
+	CP	3
+	JP	C,SAYIT
+	CP	13
+	JP	NC,SAYIT
+	LD	B,A			; CP/M 2.2 counts 65536 records: DSM + 1 blocks of 2^BSH records,
+	DEC	B			; so DSM must be under 65536 >> BSH = 8000h >> (BSH - 1)
+	LD	HL,8000h
+OD8:	SRL	H
+	RR	L
+	DJNZ	OD8
+	LD	DE,(SECBUF+4+5)
+	EX	DE,HL
+	OR	A
+	SBC	HL,DE
+	LD	DE,M_BIG
+	JP	NC,SAYIT
+	LD	HL,(SECBUF+4+5)		; its size in MB: (DSM + 1) >> (13 - BSH)
+	INC	HL
+	LD	A,(SECBUF+4+2)
+	LD	B,A
+	LD	A,13
+	SUB	B
+	LD	B,A
+OD9:	SRL	H
+	RR	L
+	DJNZ	OD9
+	LD	A,L
+	LD	(MBV),A
+	LD	HL,(SECBUF+4+5)		; the file big enough for all of it? 512 + (DSM + 1) blocks
+	INC	HL
+	LD	(NEED),HL
+	LD	HL,0
+	LD	(NEED+2),HL
+	LD	A,(SECBUF+4+2)
+	ADD	A,7
+	LD	B,A
+	LD	HL,NEED
+	CALL	SHL32
+	LD	DE,512
+	LD	HL,NEED
+	CALL	ADD16
+	LD	HL,FSIZE
+	LD	DE,NEED
+	CALL	SUB32C
+	LD	DE,M_SHORT
+	JP	C,SAYIT
+	LD	HL,(SECBUF+4+5)		; room: DPH 16 + DPB 15 + allocation vector (DSM / 8 + 1)
+	LD	B,3
+OD10:	SRL	H
+	RR	L
+	DJNZ	OD10
+	INC	HL
+	LD	(ALVLEN),HL
+	LD	DE,31
+	ADD	HL,DE
+	LD	DE,(POOLP)
+	ADD	HL,DE
+	EX	DE,HL			; DE = the pool's new start
+	LD	HL,(POOLEND)
+	OR	A
+	SBC	HL,DE
+	LD	HL,M_NOROOM
+	EX	DE,HL
+	JP	C,SAYIT
+	LD	HL,(POOLP)		; its places
+	LD	(DPHA),HL
+	LD	DE,16
+	ADD	HL,DE
+	LD	(DPBA),HL
+	LD	DE,15
+	ADD	HL,DE
+	LD	(ALVA),HL
+	LD	DE,(ALVLEN)
+	ADD	HL,DE
+	LD	(POOLP),HL
+	LD	IX,(DPHA)		; the DPH: no translation, the BDOS's scratch, then DIRBUF, DPB, CSV, ALV
+	XOR	A
+	LD	B,8
+OD11:	LD	(IX+0),A
+	INC	IX
+	DJNZ	OD11
+	LD	HL,(DIRBUF)
+	LD	(IX+0),L
+	LD	(IX+1),H
+	LD	HL,(DPBA)
+	LD	(IX+2),L
+	LD	(IX+3),H
+	LD	HL,(DIRBUF)		; no checksums (CKS 0): the CSV is never used
+	LD	(IX+4),L
+	LD	(IX+5),H
+	LD	HL,(ALVA)
+	LD	(IX+6),L
+	LD	(IX+7),H
+	LD	HL,SECBUF+4		; the DPB: the XDPB's first 15 bytes, CKS 0 (CP/M 3's 8000h means fixed)
+	LD	DE,(DPBA)
+	LD	BC,15
+	LDIR
+	LD	IX,(DPBA)
+	LD	(IX+11),0
+	LD	(IX+12),0
+	LD	A,(DRVL)		; CDPH and CBASE for its letter
+	SUB	'C'
+	PUSH	AF
+	ADD	A,A
+	LD	E,A
+	LD	D,0
+	LD	HL,(CDPH)
+	ADD	HL,DE
+	LD	DE,(DPHA)
+	LD	(HL),E
+	INC	HL
+	LD	(HL),D
+	LD	HL,TMPL			; its tracks start a sector past the header
+	CALL	INC32
+	POP	AF
+	ADD	A,A
+	ADD	A,A
+	LD	E,A
+	LD	D,0
+	LD	HL,(CBASE)
+	ADD	HL,DE
+	EX	DE,HL
+	LD	HL,TMPL
+	LD	BC,4
+	LDIR
+	LD	A,(NMOUNT)		; its first cluster kept, to catch a file named twice
+	ADD	A,A
+	ADD	A,A
+	LD	E,A
+	LD	D,0
+	LD	HL,MNTCL
+	ADD	HL,DE
+	EX	DE,HL
+	LD	HL,FCLUS
+	LD	BC,4
+	LDIR
+	LD	HL,NMOUNT
+	INC	(HL)
+	CALL	DRVPATH			; "C: /CPM/C.P3D, 8 MB"
+	LD	DE,M_COMMA
+	CALL	PRMSG
+	LD	A,(MBV)
+	CALL	PRDEC
+	LD	DE,M_MB
+	JP	PRMSG
+ODTWICE:
+	LD	DE,M_TWICE
+; DE = what's wrong with the drive: "C: /CPM/X.P3D: <it>"
+SAYIT:	PUSH	DE
+	CALL	DRVPATH
+	POP	DE
+	JP	PRMSG
+
+DRVPATH:
+	LD	A,(DRVL)
+	LD	E,A
+	LD	C,2
+	CALL	BDOS
+	LD	DE,M_COLON
+	CALL	PRMSG
+	LD	HL,(PATH)
+DP1:	LD	A,(HL)
+	OR	A
+	RET	Z
+	PUSH	HL
+	LD	E,A
+	LD	C,2
+	CALL	BDOS
+	POP	HL
+	INC	HL
+	JR	DP1
+
+; A = 0-99, printed
+PRDEC:	LD	B,'0'-1
+PD1:	INC	B
+	SUB	10
+	JR	NC,PD1
+	ADD	A,10+'0'
+	PUSH	AF
+	LD	A,B
+	CP	'0'
+	JR	Z,PD2
+	LD	E,A
+	LD	C,2
+	CALL	BDOS
+PD2:	POP	AF
+	LD	E,A
+	LD	C,2
+	JP	BDOS
+
+PRMSG:	LD	C,9
+	JP	BDOS
+
+; -- the card, by sector -------------------------------------------------------------------
+; HL = a 4-byte sector number, DE = where its 512 bytes go: Z if it was read
+RDTO:	PUSH	DE
+	LD	E,(HL)
+	INC	HL
+	LD	D,(HL)
+	INC	HL
+	LD	C,(HL)
+	INC	HL
+	LD	B,(HL)
+	LD	HL,D_READ
+	LD	A,2
+	CALL	XBV
+	POP	DE
+	OR	A
+	RET	NZ
+	LD	HL,HSTBUF
+	LD	BC,512
+	LDIR
+	XOR	A
+	RET
+
+; -- 32-bit numbers, little-endian in memory ---------------------------------------------------
+ZERO4:	LD	B,4
+ZEROB:	LD	(HL),0			; B bytes at HL zeroed
+	INC	HL
+	DJNZ	ZEROB
+	RET
+ISZERO:	LD	A,(HL)			; Z if (HL) is 0
+	INC	HL
+	OR	(HL)
+	INC	HL
+	OR	(HL)
+	INC	HL
+	OR	(HL)
+	RET
+ADD32:	LD	B,4			; (HL) += (DE)
+	OR	A
+A32:	LD	A,(DE)
+	ADC	A,(HL)
+	LD	(HL),A
+	INC	HL
+	INC	DE
+	DJNZ	A32
+	RET
+ADD16:	LD	A,(HL)			; (HL) += DE
+	ADD	A,E
+	LD	(HL),A
+	INC	HL
+	LD	A,(HL)
+	ADC	A,D
+	LD	(HL),A
+	INC	HL
+	LD	A,(HL)
+	ADC	A,0
+	LD	(HL),A
+	INC	HL
+	LD	A,(HL)
+	ADC	A,0
+	LD	(HL),A
+	RET
+INC32:	LD	DE,1
+	JR	ADD16
+SUB32C:	LD	B,4			; carry if (HL) < (DE)
+	OR	A
+SC1:	LD	A,(DE)
+	LD	C,A
+	LD	A,(HL)
+	SBC	A,C
+	INC	HL
+	INC	DE
+	DJNZ	SC1
+	RET
+EQ32:	LD	B,4			; Z if (HL) = (DE)
+EQ1:	LD	A,(DE)
+	CP	(HL)
+	RET	NZ
+	INC	HL
+	INC	DE
+	DJNZ	EQ1
+	RET
+SHL32:	PUSH	HL			; (HL) <<= B
+	SLA	(HL)
+	INC	HL
+	RL	(HL)
+	INC	HL
+	RL	(HL)
+	INC	HL
+	RL	(HL)
+	POP	HL
+	DJNZ	SHL32
+	RET
+SHR32:	PUSH	HL			; (HL) >>= B
+	INC	HL
+	INC	HL
+	INC	HL
+	SRL	(HL)
+	DEC	HL
+	RR	(HL)
+	DEC	HL
+	RR	(HL)
+	DEC	HL
+	RR	(HL)
+	POP	HL
+	DJNZ	SHR32
+	RET
+
+; -- words ------------------------------------------------------------------------
+M_NOTOURS:
+	DEFB	'CARD needs plus3-cpm', 27h, 's own BIOS.', 13, 10, '$'
+M_NOCARD:
+	DEFB	'CARD: no card (is the divMMC', 27h, 's EEPROM jumper set for writing?)', 13, 10, '$'
+M_NOTFAT:
+	DEFB	'CARD: the card is not FAT16 or FAT32.', 13, 10, '$'
+M_CARDERR:
+	DEFB	': the card could not be read.', 13, 10, '$'
+M_CARDBAD:
+	DEFB	'CARD: the card could not be read.', 13, 10, '$'
+M_SHAPE:
+	DEFB	': not shaped as .MKDATA makes them.', 13, 10, '$'
+M_NONE:	DEFB	'CARD: no drives on the card (CPM.CFG says how).', 13, 10, '$'
+M_FLOPPY:
+	DEFB	'CPM.CFG: A: and B: are the floppies; the card', 27h, 's are C: to P:.', 13, 10, '$'
+M_BADLINE:
+	DEFB	'CPM.CFG: a line that isn', 27h, 't a drive letter and a path.', 13, 10, '$'
+M_NOTTHERE:
+	DEFB	': not on the card.', 13, 10, '$'
+M_BADNAME:
+	DEFB	': not an 8.3 path.', 13, 10, '$'
+M_ISDIR:
+	DEFB	': a directory, not a .P3D.', 13, 10, '$'
+M_PIECES:
+	DEFB	': in pieces. Copy it to a fresh card, or defragment it.', 13, 10, '$'
+M_TWICE:
+	DEFB	': already a drive.', 13, 10, '$'
+M_NOTP3D:
+	DEFB	': not a .P3D drive image (made by .MKDATA or mkp3d.py).', 13, 10, '$'
+M_BIG:	DEFB	': over 8 MB, more than CP/M 2.2 can use (.MKDATA name 8).', 13, 10, '$'
+M_SHORT:
+	DEFB	': shorter than its header says.', 13, 10, '$'
+M_NOROOM:
+	DEFB	': no room for another drive.', 13, 10, '$'
+M_COLON:
+	DEFB	': $'
+M_COMMA:
+	DEFB	', $'
+M_MB:	DEFB	' MB', 13, 10, '$'
+
+P3HDR:	DEFB	'PLUS3DOS'
+P3DSIG:	DEFB	'P3D', 1Ah
+DEFTPL:	DEFB	'/CPM/x.P3D', 0
+CFGFCB:	DEFB	1, 'CPM     CFG'
+	DEFS	24
+
+DRV:	INCBIN	"build/drv.bin"
+DRVLEN	EQU	$-DRV
+
+; -- variables (DEFS: zero in the file) -----------------------------------------------------
+QUIET:	DEFB	0
+DEFLT:	DEFB	0
+NENT:	DEFB	0
+NMOUNT:	DEFB	0
+POOL:	DEFW	0			; from the card control block
+POOLEND:
+	DEFW	0
+CDPH:	DEFW	0
+CBASE:	DEFW	0
+DIRBUF:	DEFW	0
+POOLP:	DEFW	0
+DPHA:	DEFW	0
+ALVLEN:	DEFW	0
+PATH:	DEFW	0
+DRVL:	DEFB	0
+MBV:	DEFB	0
+DPBA:	DEFW	0
+ALVA:	DEFW	0
+FAT32:	DEFB	0
+SPC:	DEFB	0
+SPCSH:	DEFB	0
+FATTR:	DEFB	0
+ROOTSECS:
+	DEFW	0
+DLEFT:	DEFW	0
+PART:	DEFS	4
+FATLBA:	DEFS	4
+FATSZ:	DEFS	4
+ROOTLBA:
+	DEFS	4
+DATALBA:
+	DEFS	4
+ROOTCLUS:
+	DEFS	4
+CLUS:	DEFS	4
+NXT:	DEFS	4
+TMPS:	DEFS	4
+TMPL:	DEFS	4
+FATCUR:	DEFB	0FFh, 0FFh, 0FFh, 0FFh
+DCLUS:	DEFS	4
+DSEC:	DEFS	4
+FCLUS:	DEFS	4
+FSIZE:	DEFS	4
+NEED:	DEFS	4
+TGT:	DEFS	11
+MNTCL:	DEFS	4*NCARD
+ENTS:	DEFS	3*NCARD
+DEFPATH:
+	DEFS	11*NCARD
+	DEFS	64
+STACK:
+SECBUF	EQU	$			; 512, past the file's end
+FATBUF	EQU	SECBUF+512
+CFGBUF	EQU	FATBUF+512		; CFGMAX x 128 + 1
