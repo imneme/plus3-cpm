@@ -28,6 +28,13 @@ FDCMSR	EQU	2FFDh			; the µPD765A's main status register
 FDCDAT	EQU	3FFDh			; and its data register
 IDLEMAX	EQU	20000			; CONIN polls without a key before the motor goes off (a few seconds)
 RETRIES	EQU	10
+	INCLUDE	"build/conslen.inc"	; CONSLEN, from build.py: the console module's size
+CONSORG	EQU	5B00h			; cons.z80, in page 7 just past the screen; its entries:
+M_PUTCH	EQU	CONSORG
+M_CURSOR EQU	CONSORG+3
+M_CLRSCR EQU	CONSORG+6
+M_KSTAT	EQU	CONSORG+9
+M_KGET	EQU	CONSORG+12
 
 	ORG	0F200h
 
@@ -71,9 +78,18 @@ SIGNON:	DEFB	'omse-ai +3 CP/M 2.2 (57K): CCP and BDOS by Digital Research,', 13,
 	ENDIF
 
 ; -- cold and warm boot -----------------------------------------------------------
-BOOT:	DI
+BOOT:	DI				; the bootstrap left screen mode (pages 4 7 6 3) and the motor on
+	LD	HL,CONSIMG		; the console module to page 7, before its image here becomes data
+	LD	DE,CONSORG
+	LD	BC,CONSLEN
+	LDIR
+	LD	HL,DATA			; the data zeroed
+	LD	DE,DATA+1
+	LD	BC,DATAEND-DATA-1
+	LD	(HL),0
+	LDIR
 	LD	SP,BSTACK
-	LD	A,08h			; the bootstrap left the motor running
+	LD	A,08h
 	LD	(MOTOR),A
 	LD	A,08h			; show page 7's screen
 	LD	BC,P7FFD
@@ -82,14 +98,14 @@ BOOT:	DI
 	OUT	(0FEh),A		; a white border
 	LD	A,SCRMAP
 	CALL	SETMAP
-	CALL	CLRSCR
+	CALL	M_CLRSCR
 	LD	HL,SIGNON
 BOOT1:	LD	A,(HL)
 	OR	A
 	JR	Z,BOOT2
 	PUSH	HL
 	LD	C,A
-	CALL	PUTCH
+	CALL	M_PUTCH
 	POP	HL
 	INC	HL
 	JR	BOOT1
@@ -118,7 +134,6 @@ BOOT2:	LD	A,RUNMAP
 	LD	(HSTACT),A
 	LD	(HSTWRT),A
 	LD	(UNACNT),A
-	LD	(KBUF),A
 	LD	HL,IDLEMAX
 	LD	(IDLE),HL
 	JR	GOCPM
@@ -163,511 +178,44 @@ SETMAP:	LD	(CURMAP),A		; A = RUNMAP or SCRMAP; the motor bit kept
 	POP	BC
 	RET
 
-; call (HL) in screen mode, on the BIOS's own stack (the caller's may be in a page screen mode hides)
+; call (HL) in screen mode, on a stack of its own in page 3 (the caller's may be in a page screen mode hides,
+; or be BSTACK, which boot uses); BC, DE and the A it returns kept
 SCRCALL:
 	LD	(SAVSP),SP
-	LD	SP,BSTACK
+	LD	SP,SSTACK
 	PUSH	HL
 	LD	A,SCRMAP
 	CALL	SETMAP
 	POP	HL
 	CALL	JPHL
+	PUSH	AF
 	LD	A,RUNMAP
 	CALL	SETMAP
+	POP	AF
 	LD	SP,(SAVSP)
 	RET
 JPHL:	JP	(HL)
 
-; -- the console: 64 x 24 on page 7's screen ---------------------------------------
-CONOUT:	LD	HL,PUTCH		; C = the character
+; -- the console and keyboard: cons.z80, in page 7, called in screen mode ---------------
+CONOUT:	LD	HL,M_PUTCH		; C = the character
 	JP	SCRCALL
 
-; Control codes: CR, LF, BS; the ADM-3A's (and Kaypro's) ^K up, ^L right, ^^ home, ^Z clear, ESC = row
-; col (each + 32); the Kaypro's ^X clear to end of line, ^W to end of screen; and the VT52's ESC A B C D
-; (up down right left), ESC H home, ESC J and ESC K (clear to end of screen, of line), ESC Y row col.
-PUTCH:	LD	A,(ESCST)
-	OR	A
-	JP	NZ,ESCSEQ
-	LD	A,C
-	AND	7Fh
-	CP	32
-	JR	NC,PUTPR
-	CP	13
-	JR	Z,DOCR
-	CP	10
-	JR	Z,DOLF
-	CP	8
-	JR	Z,DOBS
-	CP	26
-	JR	Z,DOCLS
-	CP	27
-	JR	Z,ESCGO
-	CP	11
-	JP	Z,DOUP
-	CP	12
-	JP	Z,DORIGHT
-	CP	30
-	JP	Z,DOHOME
-	CP	24
-	JP	Z,DOCLEOL
-	CP	23
-	JP	Z,DOCLEOS
-	RET
-PUTPR:
-	LD	B,A
-	LD	A,(CURX)		; at the edge from the last one: the line wraps now (not before, so a
-	CP	64			; line of exactly 64 followed by CR LF doesn't leave a blank line)
-	JR	C,PUT1
-	XOR	A
-	LD	(CURX),A
-	PUSH	BC
-	CALL	DOLF
-	POP	BC
-PUT1:	LD	A,B
-	CALL	DRAWCH
-	LD	HL,CURX
-	INC	(HL)
-	RET
-DOCR:	XOR	A
-	LD	(CURX),A
-	RET
-DOLF:	LD	A,(CURY)
-	CP	23
-	JP	NC,SCROLL
-	INC	A
-	LD	(CURY),A
-	RET
-DOBS:	LD	A,(CURX)		; (at the edge, 64 -> 63: back onto the last character, as BS SP BS wants)
-	OR	A
-	RET	Z
-	DEC	A
-	LD	(CURX),A
-	RET
-DOCLS:	CALL	CLRSCR
-	RET
-ESCGO:	LD	A,1
-	LD	(ESCST),A
-	RET
-ESCSEQ:	CP	1			; the character after ESC
-	JR	NZ,ESC2
-	XOR	A
-	LD	(ESCST),A
-	LD	A,C
-	CP	'='
-	JR	Z,ESCPOS
-	CP	'Y'
-	JR	Z,ESCPOS
-	CP	'A'
-	JR	Z,DOUP
-	CP	'B'
-	JR	Z,DODOWN
-	CP	'C'
-	JR	Z,DORIGHT
-	CP	'D'
-	JP	Z,DOBS
-	CP	'H'
-	JR	Z,DOHOME
-	CP	'J'
-	JP	Z,DOCLEOS
-	CP	'K'
-	JR	Z,DOCLEOL
-	CP	'S'			; ESC S n, ESC T n: background and foreground colour (PASTA/80's
-	JR	Z,ESCSKIP		; runtime sends them): a mono screen takes them whole
-	CP	'T'
-	RET	NZ
-ESCSKIP:
-	LD	A,4
-	LD	(ESCST),A
-	RET
-ESCPOS:	LD	A,2
-	LD	(ESCST),A
-	RET
-ESC2:	CP	2			; the row
-	JR	NZ,ESC3
-	LD	A,3
-	LD	(ESCST),A
-	LD	A,C
-	SUB	32
-	CP	24
-	JR	C,ESC2A
-	LD	A,23
-ESC2A:	LD	(CURY),A
-	RET
-ESC3:	CP	3			; (4: the colour's byte, ignored)
-	LD	A,0
-	LD	(ESCST),A
-	RET	NZ
-	LD	A,C			; the column
-	SUB	32
-	CP	64
-	JR	C,ESC3A
-	LD	A,63
-ESC3A:	LD	(CURX),A
-	RET
-DOUP:	LD	A,(CURY)
-	OR	A
-	RET	Z
-	DEC	A
-	LD	(CURY),A
-	RET
-DODOWN:	LD	A,(CURY)
-	CP	23
-	RET	NC
-	INC	A
-	LD	(CURY),A
-	RET
-DORIGHT:
-	LD	A,(CURX)
-	CP	63
-	RET	NC
-	INC	A
-	LD	(CURX),A
-	RET
-DOHOME:	XOR	A
-	LD	(CURX),A
-	LD	(CURY),A
-	RET
-DOCLEOL:
-	LD	A,(CURX)		; spaces to the end of the line, the cursor where it was
-	PUSH	AF
-CEOL1:	LD	A,(CURX)
-	CP	64
-	JR	NC,CEOL2
-	LD	A,' '
-	CALL	DRAWCH
-	LD	HL,CURX
-	INC	(HL)
-	JR	CEOL1
-CEOL2:	POP	AF
-	LD	(CURX),A
-	RET
-DOCLEOS:
-	CALL	DOCLEOL
-	LD	A,(CURY)
-CEOS1:	INC	A
-	CP	24
-	RET	NC
-	PUSH	AF
-	CALL	CLRROW
-	POP	AF
-	JR	CEOS1
+CONST:	LD	HL,M_KSTAT		; A = FFh if a key is waiting
+	JP	SCRCALL
 
-; the screen address of character row A, pixel line 0, column 0
-ROWADR:	LD	L,A
-	AND	18h
-	OR	40h
-	LD	H,A
-	LD	A,L
-	AND	7
-	RRCA
-	RRCA
-	RRCA
-	LD	L,A
-	RET
-
-; HL = the cell's first byte, C = its nibble mask (F0h for an even column, 0Fh for an odd one)
-CELL:	LD	A,(CURY)
-	CALL	ROWADR
-	LD	A,(CURX)
-	CP	64
-	JR	C,CELL0
-	LD	A,63
-CELL0:
-	LD	C,0F0h
-	SRL	A
-	JR	NC,CELL1
-	LD	C,0Fh
-CELL1:	OR	L
-	LD	L,A
-	RET
-
-; draw character A at the cursor. The font packs two rows a byte (row 2k high, 2k+1 low); the cell's mask
-; picks a half, so a row is turned round (4 bits) only when its nibble is in the other half
-DRAWCH:	SUB	32
-	LD	L,A
-	LD	H,0
-	ADD	HL,HL
-	ADD	HL,HL
-	LD	DE,FONT
-	ADD	HL,DE
-	EX	DE,HL
-	CALL	CELL
-	LD	B,4
-DRAW1:	LD	A,(DE)			; row 2k: wanted low on an odd column
-	BIT	0,C
-	JR	Z,DRAW2
-	RRCA
-	RRCA
-	RRCA
-	RRCA
-DRAW2:	XOR	(HL)			; screen ^ ((screen ^ glyph) & mask)
-	AND	C
-	XOR	(HL)
-	LD	(HL),A
-	INC	H
-	LD	A,(DE)			; row 2k+1: wanted high on an even column
-	BIT	0,C
-	JR	NZ,DRAW3
-	RRCA
-	RRCA
-	RRCA
-	RRCA
-DRAW3:	XOR	(HL)
-	AND	C
-	XOR	(HL)
-	LD	(HL),A
-	INC	H
-	INC	DE
-	DJNZ	DRAW1
-	RET
-
-; the cursor: the cell inverted (and inverted back)
-CURSOR:	CALL	CELL
-	LD	B,8
-CUR1:	LD	A,(HL)
-	XOR	C
-	LD	(HL),A
-	INC	H
-	DJNZ	CUR1
-	RET
-
-SCROLL:	XOR	A			; rows 1-23 up one, row 23 cleared
-SCR1:	PUSH	AF
-	CALL	ROWADR
-	EX	DE,HL
-	POP	AF
-	PUSH	AF
-	INC	A
-	CALL	ROWADR
-	LD	B,8
-SCR2:	PUSH	BC
-	PUSH	DE
-	PUSH	HL
-	LD	BC,32
-	LDIR
-	POP	HL
-	POP	DE
-	POP	BC
-	INC	H
-	INC	D
-	DJNZ	SCR2
-	POP	AF
-	INC	A
-	CP	23
-	JR	C,SCR1
-	LD	A,23
-CLRROW:	CALL	ROWADR			; A = a row: cleared
-	LD	B,8
-SCR3:	PUSH	BC
-	PUSH	HL
-	LD	(HL),0
-	LD	D,H
-	LD	E,L
-	INC	DE
-	LD	BC,31
-	LDIR
-	POP	HL
-	POP	BC
-	INC	H
-	DJNZ	SCR3
-	RET
-
-CLRSCR:	LD	HL,4000h
-	LD	DE,4001h
-	LD	BC,17FFh
-	LD	(HL),0
-	LDIR
-	LD	HL,5800h		; paper white, ink black
-	LD	DE,5801h
-	LD	BC,2FFh
-	LD	(HL),38h
-	LDIR
-	XOR	A
-	LD	(CURX),A
-	LD	(CURY),A
-	RET
-
-; -- the keyboard ---------------------------------------------------------------
-CONST:	LD	A,(KBUF)
-	OR	A
-	JR	NZ,CST1
-	CALL	POLLKEY
-	LD	A,(KBUF)
-	OR	A
-	RET	Z
-CST1:	LD	A,0FFh
-	RET
-
-CONIN:	LD	HL,CURSOR		; show the cursor while waiting
+CONIN:	LD	HL,M_CURSOR		; show the cursor while waiting
 	CALL	SCRCALL
-CIN1:	LD	A,(KBUF)
+CIN1:	LD	HL,M_KGET
+	CALL	SCRCALL
 	OR	A
 	JR	NZ,CIN2
-	CALL	POLLKEY
 	CALL	IDLETICK
 	JR	CIN1
 CIN2:	PUSH	AF
-	XOR	A
-	LD	(KBUF),A
-	LD	HL,CURSOR		; and take it away
+	LD	HL,M_CURSOR		; and take it away
 	CALL	SCRCALL
 	POP	AF
 	RET
-
-; a new key down goes into KBUF, once two scans running agree on it and its shifts (so a shift pressed in
-; the middle of a scan, or with its key, can't be missed). KHELD is the key taken last: while it stays down
-; it doesn't repeat, and any other key that settles is new, so a key pressed before the last one is let go
-; (as fingers do at speed) isn't lost; nothing down clears it.
-POLLKEY:
-	CALL	SCAN
-	CP	0FFh
-	JR	NZ,PK0
-	LD	(KHELD),A
-	LD	(KLAST),A
-	RET
-PK0:	LD	E,A
-	LD	HL,(KLAST)		; KLAST, KLASTS: the last scan's key and shifts
-	LD	(KLAST),A
-	LD	A,D
-	LD	(KLASTS),A
-	LD	A,L
-	CP	E
-	RET	NZ
-	LD	A,H
-	CP	D
-	RET	NZ
-	LD	A,(KHELD)
-	CP	E
-	RET	Z
-	LD	A,E
-	LD	(KHELD),A
-	CALL	DECODE
-	OR	A
-	RET	Z
-	LD	(KBUF),A
-	RET
-
-; A = the index (row x 5 + bit) of a key down other than the two shifts, or FFh; D = shifts (bit 0 CAPS
-; SHIFT, bit 1 SYMBOL SHIFT)
-SCAN:	LD	D,0
-	LD	BC,0FEFEh
-	IN	A,(C)
-	BIT	0,A
-	JR	NZ,SCAN1
-	SET	0,D
-SCAN1:	LD	B,7Fh
-	IN	A,(C)
-	BIT	1,A
-	JR	NZ,SCAN2
-	SET	1,D
-SCAN2:	LD	B,0FEh
-	LD	E,0			; the row's first index
-SCAN3:	IN	A,(C)
-	CPL
-	AND	1Fh
-	LD	H,A
-	LD	A,B
-	CP	0FEh
-	JR	NZ,SCAN4
-	RES	0,H			; not CAPS SHIFT
-SCAN4:	CP	7Fh
-	JR	NZ,SCAN5
-	RES	1,H			; not SYMBOL SHIFT
-SCAN5:	LD	A,H
-	OR	A
-	JR	NZ,SCAN7
-	LD	A,E
-	ADD	A,5
-	LD	E,A
-	RLC	B
-	LD	A,B
-	CP	0FEh			; all eight rows
-	JR	NZ,SCAN3
-	LD	A,0FFh
-	RET
-SCAN7:	RRCA				; the lowest bit set
-	JR	C,SCAN8
-	INC	E
-	JR	SCAN7
-SCAN8:	LD	A,E
-	RET
-
-; A = key index, D = shifts -> A = the character, or 0 for none
-DECODE:	LD	C,A
-	LD	B,0
-	LD	A,D
-	CP	3			; both shifts: EXTEND, a control code from a letter
-	JR	NZ,DEC1
-	LD	HL,KNORM
-	ADD	HL,BC
-	LD	A,(HL)
-	CP	'a'
-	JR	C,DEC0
-	CP	'z'+1
-	JR	NC,DEC0
-	AND	1Fh
-	RET
-DEC0:	XOR	A
-	RET
-DEC1:	BIT	1,D
-	JR	Z,DEC2
-	LD	HL,KSYM			; SYMBOL SHIFT: the Spectrum's legends
-	ADD	HL,BC
-	LD	A,(HL)
-	RET
-DEC2:	BIT	0,D
-	JR	Z,DEC4
-	LD	HL,KCAPS		; CAPS SHIFT
-	ADD	HL,BC
-	LD	A,(HL)
-	CP	1			; CAPS LOCK (CAPS SHIFT + 2)
-	JR	NZ,DEC3
-	LD	A,(CAPSLK)
-	XOR	1
-	LD	(CAPSLK),A
-	XOR	A
-	RET
-DEC3:	RET
-DEC4:	LD	HL,KNORM
-	ADD	HL,BC
-	LD	A,(HL)
-	LD	E,A
-	LD	A,(CAPSLK)
-	OR	A
-	LD	A,E
-	RET	Z
-	CP	'a'
-	RET	C
-	CP	'z'+1
-	RET	NC
-	AND	0DFh
-	RET
-
-; rows FEFE, FDFE, FBFE, F7FE, EFFE, DFFE, BFFE, 7FFE; bits 0-4
-KNORM:	DEFB	0, 'z', 'x', 'c', 'v'
-	DEFB	'a', 's', 'd', 'f', 'g'
-	DEFB	'q', 'w', 'e', 'r', 't'
-	DEFB	'1', '2', '3', '4', '5'
-	DEFB	'0', '9', '8', '7', '6'
-	DEFB	'p', 'o', 'i', 'u', 'y'
-	DEFB	13, 'l', 'k', 'j', 'h'
-	DEFB	' ', 0, 'm', 'n', 'b'
-KCAPS:	DEFB	0, 'Z', 'X', 'C', 'V'
-	DEFB	'A', 'S', 'D', 'F', 'G'
-	DEFB	'Q', 'W', 'E', 'R', 'T'
-	DEFB	27, 1, 0, 0, 19		; EDIT = ESC, CAPS LOCK, -, -, left = ^S
-	DEFB	8, 0, 4, 5, 24		; DELETE = BS, -, right = ^D, up = ^E, down = ^X
-	DEFB	'P', 'O', 'I', 'U', 'Y'
-	DEFB	13, 'L', 'K', 'J', 'H'
-	DEFB	3, 0, 'M', 'N', 'B'	; BREAK = ^C
-KSYM:	DEFB	0, ':', '`', '?', '/'
-	DEFB	'~', '|', 5Ch, '{', '}'		; 5Ch: backslash
-	DEFB	0, 0, 0, '<', '>'
-	DEFB	'!', '@', '#', '$', '%'
-	DEFB	'_', ')', '(', 27h, '&'		; 27h: apostrophe
-	DEFB	22h, ';', 0, ']', '['		; 22h: double quote
-	DEFB	13, '=', '+', '-', '^'
-	DEFB	' ', 0, '.', ',', '*'
 
 IDLETICK:
 	LD	HL,(IDLE)
@@ -1104,21 +652,10 @@ MON1:	LD	A,04h			; Sense Drive Status until it's ready
 	JR	NZ,MON1
 	RET				; not ready: the read or write will say so
 
-; -- the font -------------------------------------------------------------------
-	INCLUDE	"build/font.inc"
-
 ; -- variables (zero in the image) ---------------------------------------------------
 MOTOR:	DEFB	0
-ESCST:	DEFB	0			; escape sequence: 0 none, 1 after ESC, 2 the row next, 3 the column
 CURMAP:	DEFB	RUNMAP
 SAVSP:	DEFW	0
-CURX:	DEFB	0
-CURY:	DEFB	0
-KBUF:	DEFB	0
-KHELD:	DEFB	0FFh
-KLAST:	DEFB	0FFh
-KLASTS:	DEFB	0
-CAPSLK:	DEFB	0
 IDLE:	DEFW	0
 CURTRK:	DEFB	0FFh			; drive A's head, and (next byte) drive B's
 CURTRK1:
@@ -1145,11 +682,15 @@ RSFLAG:	DEFB	0
 READOP:	DEFB	0
 WRTYPE:	DEFB	0
 DMAADR:	DEFW	0080h
-DIRBUF:	DEFS	128
-ALV0:	DEFS	22			; (DSM / 8) + 1
-CSV0:	DEFS	16
-ALV1:	DEFS	22
-CSV1:	DEFS	16
-	DEFS	96
-BSTACK:
-BIOSEND:				; must be at or below HSTBUF: build.py checks
+
+; -- the console module's image, then (once it's copied to page 7 at cold boot) the BIOS's data ------------
+CONSIMG:				; build.py puts cons.z80's CONSLEN bytes here, in the system tracks
+DATA	EQU	CONSIMG			; from here to DATAEND: zeroed at cold boot, never in the image
+DIRBUF	EQU	DATA
+ALV0	EQU	DIRBUF+128		; (DSM / 8) + 1
+CSV0	EQU	ALV0+22
+ALV1	EQU	CSV0+16
+CSV1	EQU	ALV1+22
+BSTACK	EQU	CSV1+16+96		; boot's stack, and the BDOS's callers' while warm booting
+SSTACK	EQU	BSTACK+64		; SCRCALL's
+DATAEND	EQU	SSTACK			; must be at or below HSTBUF, as must CONSIMG + CONSLEN: build.py checks

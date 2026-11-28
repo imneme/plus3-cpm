@@ -32,14 +32,25 @@ BUILD = ROOT / 'build'
 CCP, BDOS, BIOS, HSTBUF = 0xDC00, 0xE400, 0xF200, 0xFE00
 
 
-def pasmo(src, out):
+def pasmo(src, out, sym=None):
     exe = shutil.which('pasmo')
     if not exe:
         sys.exit('build.py needs pasmo, the Z80 assembler: https://pasmo.speccy.org/')
-    r = subprocess.run([exe, '--bin', str(src), str(out)], cwd=ROOT, capture_output=True, text=True)
+    r = subprocess.run([exe, '--bin', str(src), str(out)] + ([str(sym)] if sym else []), cwd=ROOT,
+                       capture_output=True, text=True)
     if r.returncode:
         sys.exit(f'pasmo {src}:\n{r.stdout}{r.stderr}')
     return out.read_bytes()
+
+
+def symbols(path):
+    """pasmo's symbol file: NAME EQU 0ABCDH lines."""
+    out = {}
+    for line in path.read_text().splitlines():
+        f = line.split()
+        if len(f) == 3 and f[1] == 'EQU':
+            out[f[0]] = int(f[2].rstrip('Hh'), 16)
+    return out
 
 
 def system(diag=False):
@@ -56,10 +67,19 @@ def system(diag=False):
         for c in range(32, 128):
             r = g[c]
             f.write('\tDEFB\t' + ','.join(f'0{r[k] << 4 | r[k + 1]:02X}h' for k in range(0, 8, 2)) + '\n')
-    bios = pasmo(ROOT / 'src' / 'bios.z80', BUILD / 'bios.bin')
+    cons = pasmo(ROOT / 'src' / 'cons.z80', BUILD / 'cons.bin')
+    (BUILD / 'conslen.inc').write_text(f'CONSLEN\tEQU\t{len(cons)}\n')
+    bios = pasmo(ROOT / 'src' / 'bios.z80', BUILD / 'bios.bin', BUILD / 'bios.sym')
     boot = pasmo(ROOT / 'src' / 'boot.z80', BUILD / 'boot.bin')
-    if BIOS + len(bios) > HSTBUF:
-        sys.exit(f'the BIOS is {len(bios)} bytes: it runs into the host buffer at {HSTBUF:04X}h by {BIOS + len(bios) - HSTBUF}')
+    sym = symbols(BUILD / 'bios.sym')
+    if sym['CONSIMG'] != BIOS + len(bios):
+        sys.exit('the console module must follow the BIOS directly (CONSIMG is the BIOS\'s last label)')
+    if sym['CONSIMG'] + len(cons) > HSTBUF:
+        sys.exit(f'the BIOS and console module are {len(bios) + len(cons)} bytes: they run into the host buffer at '
+                 f'{HSTBUF:04X}h by {sym["CONSIMG"] + len(cons) - HSTBUF}')
+    if sym['DATAEND'] > HSTBUF:
+        sys.exit(f'the BIOS\'s data runs into the host buffer by {sym["DATAEND"] - HSTBUF}')
+    bios += cons
     if len(boot) > 512:
         sys.exit(f'the bootstrap is {len(boot)} bytes, over a sector')
     if max(ccp) >= BDOS or max(bdos) >= BIOS:
