@@ -53,6 +53,8 @@ WBOOTE:	JP	WBOOT
 ; -- the disk: the +3's 3" disk, 40 tracks of 9 x 512, two of them the system's -----
 DPH0:	DEFW	0, 0, 0, 0		; no sector translation; BDOS scratch
 	DEFW	DIRBUF, DPB0, CSV0, ALV0
+DPH1:	DEFW	0, 0, 0, 0		; drive B: the same format
+	DEFW	DIRBUF, DPB0, CSV1, ALV1
 DPB0:	DEFW	36			; SPT: 128-byte records a track (9 x 512 / 128)
 	DEFB	3, 7, 0			; BSH, BLM (1K blocks), EXM
 	DEFW	170			; DSM: 171 blocks (38 tracks x 4.5K / 1K)
@@ -101,6 +103,15 @@ BOOT2:	LD	A,RUNMAP
 	CALL	FDCOUT
 	LD	A,0FFh
 	LD	(CURTRK),A		; unknown: the first seek recalibrates
+	LD	(CURTRK1),A
+	LD	A,04h			; Sense Drive Status, unit 1 (the motor has been running since the bootstrap)
+	CALL	FDCOUT
+	LD	A,1
+	CALL	FDCOUT
+	CALL	FDCRES
+	LD	A,(RESBUF)
+	AND	60h
+	LD	(BPRES),A
 	XOR	A
 	LD	(IOBYTE),A
 	LD	(CDISK),A
@@ -257,9 +268,16 @@ ESCSEQ:	CP	1			; the character after ESC
 	CP	'H'
 	JR	Z,DOHOME
 	CP	'J'
-	JR	Z,DOCLEOS
+	JP	Z,DOCLEOS
 	CP	'K'
 	JR	Z,DOCLEOL
+	CP	'S'			; ESC S n, ESC T n: background and foreground colour (PASTA/80's
+	JR	Z,ESCSKIP		; runtime sends them): a mono screen takes them whole
+	CP	'T'
+	RET	NZ
+ESCSKIP:
+	LD	A,4
+	LD	(ESCST),A
 	RET
 ESCPOS:	LD	A,2
 	LD	(ESCST),A
@@ -275,9 +293,11 @@ ESC2:	CP	2			; the row
 	LD	A,23
 ESC2A:	LD	(CURY),A
 	RET
-ESC3:	XOR	A			; the column
+ESC3:	CP	3			; (4: the colour's byte, ignored)
+	LD	A,0
 	LD	(ESCST),A
-	LD	A,C
+	RET	NZ
+	LD	A,C			; the column
 	SUB	32
 	CP	64
 	JR	C,ESC3A
@@ -674,9 +694,18 @@ LISTST:	XOR	A
 ; -- the disk, as CP/M sees it: 128-byte records, deblocked into 512-byte sectors (DR's DEBLOCK.ASM) ----
 SELDSK:	LD	HL,0
 	LD	A,C
+	CP	2
+	RET	NC			; A: and B: only
 	OR	A
-	RET	NZ			; only A:
+	JR	Z,SEL0
+	LD	A,(BPRES)
+	OR	A
+	RET	Z			; no drive B: a select error
+	LD	A,1
 	LD	(SEKDSK),A
+	LD	HL,DPH1
+	RET
+SEL0:	LD	(SEKDSK),A
 	LD	HL,DPH0
 	RET
 
@@ -851,7 +880,7 @@ XFER:	LD	(XCMD),A
 XF1:	PUSH	BC
 	LD	A,(XCMD)
 	CALL	FDCOUT
-	XOR	A			; head 0, unit 0
+	LD	A,(HSTDSK)		; head 0, the unit
 	CALL	FDCOUT
 	LD	A,(HSTTRK)		; C
 	CALL	FDCOUT
@@ -989,39 +1018,49 @@ FR1:	IN	A,(C)
 	LD	B,2Fh
 	JR	FR1
 
-; A = the track; Z if the head's there
-SEEK:	LD	HL,CURTRK
+; A = the track, for drive HSTDSK; Z if the head's there
+SEEK:	LD	(SEEKTO),A
+	CALL	TRKPTR
+	LD	A,(SEEKTO)
 	CP	(HL)
 	RET	Z
-	LD	(SEEKTO),A
 	LD	A,(HL)
 	CP	0FFh			; not known: recalibrate first
 	JR	NZ,SEEK1
 	LD	A,07h
 	CALL	FDCOUT
-	XOR	A
+	LD	A,(HSTDSK)
 	CALL	FDCOUT
 	CALL	SEEKEND
 	RET	NZ
-	XOR	A
-	LD	(CURTRK),A
+	CALL	TRKPTR
+	LD	(HL),0
 SEEK1:	LD	A,(SEEKTO)
 	OR	A
 	JR	Z,SEEK2
 	LD	A,0Fh
 	CALL	FDCOUT
-	XOR	A
+	LD	A,(HSTDSK)
 	CALL	FDCOUT
 	LD	A,(SEEKTO)
 	CALL	FDCOUT
 	CALL	SEEKEND
 	RET	NZ
-SEEK2:	LD	A,(SEEKTO)
-	LD	(CURTRK),A
+SEEK2:	CALL	TRKPTR
+	LD	A,(SEEKTO)
+	LD	(HL),A
 	XOR	A
 	RET
 
-; Sense Interrupt Status until the seek on unit 0 has ended; Z if it ended well
+; HL = the drive's known track (CURTRK, or CURTRK1 for B:)
+TRKPTR:	LD	HL,CURTRK
+	LD	A,(HSTDSK)
+	OR	A
+	RET	Z
+	INC	HL
+	RET
+
+; Sense Interrupt Status until the seek on this unit has ended; Z if it ended well
 SEEKEND:
 	LD	A,08h
 	CALL	FDCOUT
@@ -1029,15 +1068,18 @@ SEEKEND:
 	LD	A,(RESBUF)
 	CP	80h			; nothing yet
 	JR	Z,SEEKEND
-	AND	23h			; seek end, unit 0? (READY changes come too)
-	CP	20h
+	AND	23h			; seek end, this unit? (READY changes come too)
+	LD	B,A
+	LD	A,(HSTDSK)
+	OR	20h
+	CP	B
 	JR	NZ,SEEKEND
 	LD	A,(RESBUF)
 	AND	0C0h
 	RET	Z
-	LD	A,0FFh
-	LD	(CURTRK),A
-	OR	A
+	CALL	TRKPTR
+	LD	(HL),0FFh
+	OR	1
 	RET
 
 MOTORON:
@@ -1050,15 +1092,20 @@ MOTORON:
 	LD	(MOTOR),A
 	LD	A,(CURMAP)
 	CALL	SETMAP
+	LD	DE,20000		; a second or two: an empty drive mustn't hang us
 MON1:	LD	A,04h			; Sense Drive Status until it's ready
 	CALL	FDCOUT
-	XOR	A
+	LD	A,(HSTDSK)
 	CALL	FDCOUT
 	CALL	FDCRES
 	LD	A,(RESBUF)
 	BIT	5,A
-	JR	Z,MON1
-	RET
+	RET	NZ
+	DEC	DE
+	LD	A,D
+	OR	E
+	JR	NZ,MON1
+	RET				; not ready: the read or write will say so
 
 ; -- the font -------------------------------------------------------------------
 	INCLUDE	"build/font.inc"
@@ -1076,7 +1123,10 @@ KLAST:	DEFB	0FFh
 KLASTS:	DEFB	0
 CAPSLK:	DEFB	0
 IDLE:	DEFW	0
-CURTRK:	DEFB	0FFh
+CURTRK:	DEFB	0FFh			; drive A's head, and (next byte) drive B's
+CURTRK1:
+	DEFB	0FFh
+BPRES:	DEFB	0			; drive B: there?
 SEEKTO:	DEFB	0
 XCMD:	DEFB	0
 RESBUF:	DEFS	8
@@ -1101,6 +1151,8 @@ DMAADR:	DEFW	0080h
 DIRBUF:	DEFS	128
 ALV0:	DEFS	22			; (DSM / 8) + 1
 CSV0:	DEFS	16
+ALV1:	DEFS	22
+CSV1:	DEFS	16
 	DEFS	96
 BSTACK:
 BIOSEND:				; must be at or below HSTBUF: build.py checks

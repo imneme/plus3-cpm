@@ -55,7 +55,8 @@ Hello from CP/M on the Spectrum +3!
   the Kaypro, which uses them): ESC = row column (each plus 32), ^K up, ^L right, ^^ home, ^Z clear. From
   the Kaypro: ^X clear to the end of the line, ^W to the end of the screen. From the VT52: ESC Y row column,
   ESC A, B, C and D (up, down, right, left), ESC H home, ESC J and ESC K (clear to the end of the screen, of
-  the line).
+  the line). Colour codes are taken whole and ignored (ESC S n and ESC T n, as PASTA/80's runtime sends
+  them); an escape sequence it doesn't know loses its ESC and the character after.
 - **The keyboard** is scanned directly and debounced. Interrupts stay off throughout.
 - **The disk** is driven directly through the +3's µPD765A, with Digital Research's deblocking algorithm for
   its 512-byte sectors. The format has the +3's geometry (40 tracks of nine 512-byte sectors), two system
@@ -64,7 +65,9 @@ Hello from CP/M on the Spectrum +3!
 - **Booting.** The +3's Loader runs track 0 sector 1 if its bytes sum to 3 (the +3 manual, chapter 8 part
   26). That sector is this disk's bootstrap. It loads the system from the two system tracks and starts the
   BIOS.
-- **Not yet:** drive B:, a printer, inserting and deleting lines, and a run on a real +3.
+- **Drive B:**, if the +3 has one: the same format, a data disk (its system tracks unused). Without one,
+  `B:` gives CP/M's "Select" error. In an emulator, set drive B up and put any disk made by `build.py` in it.
+- **Not yet:** a printer, inserting and deleting lines, and a run on a real +3.
 
 ## How it's made
 

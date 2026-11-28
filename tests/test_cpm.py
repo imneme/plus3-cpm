@@ -127,6 +127,49 @@ class OnAPlus3(unittest.TestCase):
         self.assertIn('Hello from CP/M on the Spectrum +3!', self.run_command('copy'))
 
 
+def colours_com():
+    """PASTA/80's runtime sets colours with ESC T n and ESC S n: a mono screen must swallow them whole."""
+    code = bytes([0x21, 0x12, 0x01, 0x7E, 0xB7, 0xC8, 0xE5, 0x5F, 0x0E, 0x02, 0xCD, 0x05, 0x00, 0xE1, 0x23,
+                  0xC3, 0x03, 0x01])
+    return code + b'\x1bT7\x1bS1Clean\x1bT2 text\r\n\x00'
+
+
+@unittest.skipUnless(have_plus3(), "needs omse-ai with its +3 (set OMSE_AI to a checkout of its next branch)")
+class TwoDrives(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        colours = Path(build.BUILD) / 'COLOURS.COM'
+        colours.parent.mkdir(exist_ok=True)
+        colours.write_bytes(colours_com())
+        a, _ = build.disk()
+        b, _ = build.disk([colours], plain=True)
+        cls.zx = cpmrun.boot(a.to_edsk(), b=b.to_edsk())
+
+    def run_command(self, text, prompt='>#'):
+        cpmrun.type_line(self.zx, text)
+        for _ in range(800):
+            self.zx.run(25)
+            if cpmrun.screen(self.zx).rstrip().endswith(prompt):
+                return cpmrun.screen(self.zx)
+        self.fail(cpmrun.screen(self.zx))
+
+    def test_1_b_has_its_own_files(self):
+        s = self.run_command('dir b:')
+        self.assertIn('B: COLOURS  COM', s)
+
+    def test_2_copy_to_b_and_build_there(self):
+        self.run_command('pip b:=a:hello.asm')
+        self.run_command('b:', 'B>#')
+        self.run_command('a:asm hello', 'B>#')
+        self.run_command('a:load hello', 'B>#')
+        self.assertIn('Hello from CP/M on the Spectrum +3!', self.run_command('hello', 'B>#'))
+        self.assertIn('COLOURS', self.run_command('dir', 'B>#'))
+
+    def test_3_colour_codes_swallowed(self):
+        s = self.run_command('b:colours')
+        self.assertIn('Clean text', s)
+
+
 @unittest.skipUnless(have_plus3(), "needs omse-ai with its +3 (set OMSE_AI to a checkout of its next branch)")
 class PlusThreeDOSReadsIt(unittest.TestCase):
     def test_cat_from_plus3_basic(self):

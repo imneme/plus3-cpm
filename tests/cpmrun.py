@@ -81,8 +81,12 @@ def type_line(zx, text, enter=True):
         zx.run(3)
 
 
-def boot(disk, frames=600):
+def boot(disk, frames=600, b=None):
+    """A +3 with `disk` in A: (and with b, a second drive with that disk in B:), the Loader run."""
     zx = Speccy(model='+3', boot_frames=0)
+    if b is not None:
+        zx.fit_fdd(drives=2)
+        zx.insert_disk(b, drive='b')
     zx.insert_disk(disk)
     zx.run(200)
     zx.tap('ENTER')                            # the Loader
