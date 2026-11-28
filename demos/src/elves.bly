@@ -1,0 +1,152 @@
+-- ELVES: elves spread out of a heart, a round at a time, on a 64-column CP/M screen, by Fronds (in Barleycorn).
+-- The rules are Advent of Code 2022's day 23 (Unstable Diffusion, Eric Wastl's puzzle), which Melissa O'Neill
+-- solved in BASIC on her Spectrum. Each round, an elf with anyone among the eight squares around it looks north,
+-- south, west and east in turn (the first choice moving on by one each round) and hopes to step the first way that
+-- has nobody on its three squares. Then every hope is granted, except where two elves hoped for the same square:
+-- both stay put. It ends when nobody moves. Here 158 elves start as a heart, drawn in outline. A screen of text has
+-- no pixels, so each character cell holds two elves, one above the other, drawn as ' (top), . (bottom) or : (both),
+-- and only the cells that change are written, each with the ADM-3A's cursor code, ESC = row column (each plus 32).
+
+const HW = 34                              -- the heart, 34 elves across and 24 down
+const HH = 24
+const OX = 14                              -- where it starts, so that its whole journey stays on the screen
+const OY = 11
+const FW = 66                              -- the field: the screen's 64 x 44 dots with a border of one
+const FH = 46
+const HEART = str[
+  "........#####........#####........",
+  "......##########..##########......",
+  ".....########################.....",
+  "....#####.....######.....#####....",
+  "...####.........##.........####...",
+  "...###......................###...",
+  "...###......................###...",
+  "...##........................##...",
+  "...##........................##...",
+  "...##........................##...",
+  "...##........................##...",
+  "...###......................###...",
+  "....##......................##....",
+  "....##......................##....",
+  ".....##....................##.....",
+  "......##..................##......",
+  ".......#..................#.......",
+  "........#................#........",
+  ".........##............##.........",
+  "..........##..........##..........",
+  "...........###......###...........",
+  ".............##....##.............",
+  "...............####...............",
+  "................##................"]
+
+var land: byte[66 * 46]                    -- 1 where an elf stands
+var want: byte[66 * 46]                    -- how many elves hope to step onto each square this round
+var ex: byte[200]                          -- each elf's square on the field
+var ey: byte[200]
+var hope: int[200]                         -- where each elf hopes to step (-1: nowhere)
+var cur: byte[64 * 22]                     -- this round's dots: 1 the top of a cell, 2 the bottom
+var prev: byte[64 * 22]                    -- what the screen shows now
+const SHAPE = " '.:"                       -- what a cell with those dots looks like
+var dirty: int[400]                        -- the cells touched since the screen was last written
+var ndirty = 0
+
+func at(r: int, c: int)                    -- the ADM-3A's cursor code
+  print chr(27); "="; chr(byte(32 + r)); chr(byte(32 + c));
+end
+
+func wait(n: int)                          -- no clock under CP/M, so count
+  for k in 0..n do
+    for j in 0..200 do end
+  end
+end
+
+func put(x: int, y: int, on: bool)          -- an elf's dot on or off (field squares, so less one for the screen)
+  var c = ((y - 1) / 2) * 64 + x - 1
+  var bit: byte = 1
+  if (y - 1) % 2 == 1 then bit = 2 end
+  if on then cur[c] |= bit else cur[c] &= ~bit end
+  dirty[ndirty] = c; ndirty += 1
+end
+
+func show()                                -- write the cells that changed since last time
+  for k in 0..ndirty do
+    var c = dirty[k]
+    if cur[c] != prev[c] then
+      at(c / 64, c % 64)
+      print chr(SHAPE[int(cur[c])]);
+      prev[c] = cur[c]
+    end
+  end
+  ndirty = 0
+end
+
+func clear(k: int, a: int, b: int, c: int): bool    -- nobody on the three squares k+a, k+b, k+c
+  return land[k + a] == 0 and land[k + b] == 0 and land[k + c] == 0
+end
+
+func main()
+  print chr(26);                           -- ^Z: clear the screen
+  var n = 0
+  for j in 0..HH do                        -- the heart
+    for i in 0..HW do
+      if HEART[j][i] == '#' then
+        ex[n] = byte(OX + i + 1); ey[n] = byte(OY + j + 1)
+        land[int(ey[n]) * FW + int(ex[n])] = 1
+        put(int(ex[n]), int(ey[n]), true)
+        n += 1
+      end
+    end
+  end
+  show()
+  at(22, 0)
+  print n; " elves in a heart";
+  wait(350)
+  var first = 0                            -- which way they look first: 0 north, 1 south, 2 west, 3 east
+  var round = 0
+  while true do
+    round += 1
+    for e in 0..n do                       -- each elf looks round, and hopes
+      var k = int(ey[e]) * FW + int(ex[e])
+      hope[e] = -1
+      if land[k - FW - 1] + land[k - FW] + land[k - FW + 1] + land[k - 1] + land[k + 1] +
+         land[k + FW - 1] + land[k + FW] + land[k + FW + 1] != 0 then
+        for t in 0..4 do
+          var d = (first + t) % 4
+          if d == 0 and clear(k, -FW - 1, -FW, -FW + 1) then hope[e] = k - FW
+          elif d == 1 and clear(k, FW - 1, FW, FW + 1) then hope[e] = k + FW
+          elif d == 2 and clear(k, -FW - 1, -1, FW - 1) then hope[e] = k - 1
+          elif d == 3 and clear(k, -FW + 1, 1, FW + 1) then hope[e] = k + 1
+          end
+          if hope[e] >= 0 then
+            want[hope[e]] += 1
+            break
+          end
+        end
+      end
+    end
+    var moved = 0
+    for e in 0..n do                       -- the hopes granted, except where two elves hoped for one square
+      var h = hope[e]
+      if h >= 0 then
+        if want[h] == 1 then
+          land[int(ey[e]) * FW + int(ex[e])] = 0
+          put(int(ex[e]), int(ey[e]), false)
+          land[h] = 1
+          ex[e] = byte(h % FW); ey[e] = byte(h / FW)
+          put(int(ex[e]), int(ey[e]), true)
+          moved += 1
+        end
+      end
+    end
+    for e in 0..n do
+      if hope[e] >= 0 then want[hope[e]] = 0 end
+    end
+    first = (first + 1) % 4
+    show()
+    at(22, 0)
+    print "Round "; round; "                    ";
+    if moved == 0 then break end
+  end
+  at(22, 0)
+  print "Out of a heart, at rest after "; round; " rounds. ELVES.COM, by Fronds";
+end

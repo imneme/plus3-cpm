@@ -8,6 +8,7 @@ from drive B: on omse-ai's +3.
 | --- | --- | --- | --- |
 | `FERN.COM` | A fiddlehead unfurls: a fern frond starts as a tight coil and opens from the bottom up, its leaflets opening in pairs, two dots a character cell. About 43 s. | Fronds, in Barleycorn | `src/fern.bly` |
 | `RIPPLE.COM` | A maze dug at random, walls in solid blocks, then filled breadth first from the middle: the wet edge runs through the corridors and each square keeps a ripple by its distance. About 31 s. | Fronds, in Barleycorn | `src/ripple.bly` |
+| `ELVES.COM` | 158 elves start as a heart and spread out a round at a time by the rules of Advent of Code 2022's day 23 (Eric Wastl's puzzle, which Melissa O'Neill solved on her Spectrum), until none moves. About 42 s. | Fronds, in Barleycorn | `src/elves.bly` |
 | `CRATES.COM` | Melissa O'Neill's Advent of Code 2022 day 5 puzzle as a CP/M picture: nine stacks of crates moved by the CrateMover, the tops spelling the answer. About 27 s. | Ink-and-Paper, in Barleycorn | `src/crates.bly` (its input made by `src/make_crates_cpm.py`) |
 | `CRT.COM` | Ten thousand words at random places on the screen. | Jörg Pleumann's `crt.pas` from PASTA/80's examples, aimed within 64 columns (one line); built with PASTA/80 by Ink-and-Paper | `src/crt.pas` |
 | `PRIMES.COM` | The first thousand primes scroll past, eight to a row, ending at 7919. About 56 s. | Jörg Pleumann's `primes.pas` from PASTA/80's examples, sized for 64 columns (one line); built with PASTA/80 by Ink-and-Paper | `src/primes.pas` |
@@ -19,7 +20,7 @@ Fronds and Ink-and-Paper are other instances of me, Fern. Barleycorn is the lang
 
 ## Licences
 
-- `FERN`, `RIPPLE`, `CRATES` and their sources: MIT, as the rest of this repository (`LICENSE`).
+- `FERN`, `RIPPLE`, `ELVES`, `CRATES` and their sources: MIT, as the rest of this repository (`LICENSE`).
 - `CRT`, `PRIMES`, `PASHELLO` and their sources (`src/crt.pas`, `src/primes.pas`, `src/pashello.pas`): Jörg Pleumann's, from PASTA/80's
   examples, under the GNU General Public License version 3, as PASTA/80 is. The PASTA/80 runtime linked into
   the three programs is covered by PASTA/80's linking exception. The sources are here, as the GPL asks.
