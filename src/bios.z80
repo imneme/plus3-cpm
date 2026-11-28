@@ -35,6 +35,9 @@ M_CURSOR EQU	CONSORG+3
 M_CLRSCR EQU	CONSORG+6
 M_KSTAT	EQU	CONSORG+9
 M_KGET	EQU	CONSORG+12
+NCARD	EQU	14			; drives C: to P: can be on a card: a driver CARD.COM puts in page 4
+D_READ	EQU	0003h			; its entries (in screen mode, page 4 is at 0000h): BC:DE = the card's
+D_WRITE	EQU	0006h			; sector, the data in HSTBUF; A = 0 if it worked
 
 	ORG	0F200h
 
@@ -56,6 +59,7 @@ WBOOTE:	JP	WBOOT
 	JP	WRITE
 	JP	LISTST
 	JP	SECTRAN
+	JP	XBIOS			; plus3-cpm's own: C = 0 info, 1 put into page 4, 2 call page 4
 
 ; -- the disk: the +3's 3" disk, 40 tracks of 9 x 512, two of them the system's -----
 DPH0:	DEFW	0, 0, 0, 0		; no sector translation; BDOS scratch
@@ -242,8 +246,10 @@ LISTST:	XOR	A
 ; -- the disk, as CP/M sees it: 128-byte records, deblocked into 512-byte sectors (DR's DEBLOCK.ASM) ----
 SELDSK:	LD	HL,0
 	LD	A,C
+	CP	2+NCARD
+	RET	NC
 	CP	2
-	RET	NC			; A: and B: only
+	JR	NC,SELCRD
 	OR	A
 	JR	Z,SEL0
 	LD	A,(BPRES)
@@ -252,9 +258,41 @@ SELDSK:	LD	HL,0
 	LD	A,1
 	LD	(SEKDSK),A
 	LD	HL,DPH1
-	RET
+	JR	SELDPB
 SEL0:	LD	(SEKDSK),A
 	LD	HL,DPH0
+	JR	SELDPB
+SELCRD:	SUB	2			; C: to P:: whatever CARD.COM put in CDPH (0: no drive, a select error)
+	ADD	A,A
+	LD	E,A
+	LD	D,0
+	LD	HL,CDPH
+	ADD	HL,DE
+	LD	A,(HL)
+	INC	HL
+	LD	H,(HL)
+	LD	L,A
+	OR	H
+	RET	Z
+	LD	A,C
+	LD	(SEKDSK),A
+SELDPB:	PUSH	HL			; HL = the DPH: its DPB's records a track and a block, for the deblocking
+	LD	DE,10
+	ADD	HL,DE
+	LD	A,(HL)
+	INC	HL
+	LD	H,(HL)
+	LD	L,A
+	LD	E,(HL)
+	INC	HL
+	LD	D,(HL)
+	LD	(CURSPT),DE
+	INC	HL
+	INC	HL
+	LD	A,(HL)			; BLM
+	INC	A
+	LD	(CURBLK),A
+	POP	HL
 	RET
 
 HOME:	LD	A,(HSTWRT)
@@ -264,8 +302,7 @@ HOME:	LD	A,(HSTWRT)
 HOME1:	LD	BC,0
 SETTRK:	LD	(SEKTRK),BC
 	RET
-SETSEC:	LD	A,C
-	LD	(SEKSEC),A
+SETSEC:	LD	(SEKSEC),BC		; 0-511 on a card's drive
 	RET
 SETDMA:	LD	(DMAADR),BC
 	RET
@@ -289,14 +326,14 @@ WRITE:	XOR	A
 	LD	(WRTYPE),A
 	CP	2			; a write to an unallocated block
 	JR	NZ,CHKUNA
-	LD	A,8			; records a block (1K / 128)
+	LD	A,(CURBLK)		; records a block
 	LD	(UNACNT),A
 	LD	A,(SEKDSK)
 	LD	(UNADSK),A
 	LD	HL,(SEKTRK)
 	LD	(UNATRK),HL
-	LD	A,(SEKSEC)
-	LD	(UNASEC),A
+	LD	HL,(SEKSEC)
+	LD	(UNASEC),HL
 CHKUNA:	LD	A,(UNACNT)
 	OR	A
 	JR	Z,ALLOC
@@ -311,18 +348,24 @@ CHKUNA:	LD	A,(UNACNT)
 	OR	A
 	SBC	HL,DE
 	JR	NZ,ALLOC
-	LD	A,(SEKSEC)
-	LD	HL,UNASEC
-	CP	(HL)
+	LD	HL,(UNASEC)
+	LD	DE,(SEKSEC)
+	OR	A
+	SBC	HL,DE
 	JR	NZ,ALLOC
-	INC	(HL)			; still in the unallocated block: on to its next record
-	LD	A,(HL)
-	CP	36
-	JR	C,NOOVF
-	LD	(HL),0
+	ADD	HL,DE			; still in the unallocated block: on to its next record
+	INC	HL
+	LD	DE,(CURSPT)
+	OR	A
+	SBC	HL,DE
+	JR	C,NOOVF1
+	LD	(UNASEC),HL		; past the track's last: record 0 of the next
 	LD	HL,(UNATRK)
 	INC	HL
 	LD	(UNATRK),HL
+	JR	NOOVF
+NOOVF1:	ADD	HL,DE
+	LD	(UNASEC),HL
 NOOVF:	XOR	A			; no need to read the sector first
 	LD	(RSFLAG),A
 	JR	RWOPER
@@ -332,9 +375,12 @@ ALLOC:	XOR	A
 	LD	(RSFLAG),A
 RWOPER:	XOR	A
 	LD	(ERFLAG),A
-	LD	A,(SEKSEC)		; the host sector: the record / 4
-	SRL	A
-	SRL	A
+	LD	HL,(SEKSEC)		; the host sector: the record / 4
+	SRL	H
+	RR	L
+	SRL	H
+	RR	L
+	LD	A,L
 	LD	(SEKHST),A
 	LD	HL,HSTACT
 	LD	A,(HL)
@@ -400,17 +446,126 @@ RWMOVE:	LDIR
 
 ; -- the µPD765A ---------------------------------------------------------------
 READHST:
+	LD	HL,D_READ
+	LD	A,(HSTDSK)
+	CP	2
+	JR	NC,CARDHST
 	CALL	PREP
 	RET	NZ
 	LD	A,46h			; Read Data, MFM
 	CALL	XFER
 	RET
 WRITEHST:
+	LD	HL,D_WRITE
+	LD	A,(HSTDSK)
+	CP	2
+	JR	NC,CARDHST
 	CALL	PREP
 	RET	NZ
 	LD	A,45h			; Write Data, MFM
 	CALL	XFER
 	RET
+
+; a card's drive: HL = the driver's entry. Its sector: the drive's base (CBASE) + HSTTRK x 128 + HSTSEC (a
+; .p3d's tracks are 128 sectors of 512, and it has no reserved tracks), in BC:DE
+CARDHST:
+	PUSH	HL
+	SUB	2
+	ADD	A,A
+	ADD	A,A
+	LD	E,A
+	LD	D,0
+	LD	HL,CBASE
+	ADD	HL,DE
+	PUSH	HL
+	LD	HL,(HSTTRK)		; the track x 128 is the track / 2 a byte up, its low bit becoming bit 7
+	XOR	A
+	SRL	H
+	RR	L
+	RRA
+	LD	E,A
+	LD	A,(HSTSEC)
+	OR	E
+	LD	E,A
+	LD	D,L
+	LD	C,H
+	LD	B,0
+	POP	HL			; + the base
+	LD	A,E
+	ADD	A,(HL)
+	LD	E,A
+	INC	HL
+	LD	A,D
+	ADC	A,(HL)
+	LD	D,A
+	INC	HL
+	LD	A,C
+	ADC	A,(HL)
+	LD	C,A
+	INC	HL
+	LD	A,B
+	ADC	A,(HL)
+	LD	B,A
+	POP	HL
+	CALL	SCRCALL
+	OR	A
+	RET	Z
+	LD	A,1
+	LD	(ERFLAG),A
+	RET
+
+; -- plus3-cpm's own entry, for CARD.COM: C = the function -----------------------------
+XBIOS:	LD	A,C
+	OR	A
+	JR	Z,XINFO
+	DEC	A
+	JR	Z,XPUT
+	DEC	A
+	JR	Z,XCALL
+	RET
+XINFO:	LD	HL,CCB			; 0: HL = the card control block
+	RET
+XPUT:	PUSH	BC			; 1: BC bytes (1-512) from DE in the TPA to HL in page 4, through HSTBUF
+	PUSH	DE
+	PUSH	HL
+	CALL	XFLUSH
+	POP	HL
+	LD	(XDEST),HL
+	POP	HL
+	POP	BC
+	LD	(XLEN),BC
+	LD	DE,HSTBUF
+	LDIR
+	LD	HL,XCOPY
+	JP	SCRCALL
+XCOPY:	LD	HL,HSTBUF
+	LD	DE,(XDEST)
+	LD	BC,(XLEN)
+	LDIR
+	RET
+XCALL:	PUSH	BC			; 2: (HL) called in screen mode with BC and DE, A back; HSTBUF written out
+	PUSH	DE			; and forgotten first, so the driver can use it
+	PUSH	HL
+	CALL	XFLUSH
+	POP	HL
+	POP	DE
+	POP	BC
+	JP	SCRCALL
+XFLUSH:	LD	A,(HSTWRT)
+	OR	A
+	CALL	NZ,WRITEHST
+	XOR	A
+	LD	(HSTWRT),A
+	LD	(HSTACT),A
+	LD	(UNACNT),A
+	RET
+
+; the card control block: what CARD.COM needs to put drives in
+CCB:	DEFB	'P', '3', 1		; plus3-cpm's, version 1
+	DEFW	POOL, POOLEND		; page 3's free memory, for the drives' DPHs, DPBs and vectors
+	DEFW	CDPH			; NCARD DPH addresses, C: to P: (0: no drive)
+	DEFW	CBASE			; NCARD card sectors (4 bytes each): where each drive's tracks start
+	DEFW	DIRBUF			; the directory buffer every DPH shares
 
 ; the motor on and the head on the track; NZ (and ERFLAG) if that failed
 PREP:	CALL	MOTORON
@@ -666,7 +821,7 @@ XCMD:	DEFB	0
 RESBUF:	DEFS	8
 SEKDSK:	DEFB	0
 SEKTRK:	DEFW	0
-SEKSEC:	DEFB	0
+SEKSEC:	DEFW	0
 SEKHST:	DEFB	0
 HSTDSK:	DEFB	0
 HSTTRK:	DEFW	0
@@ -676,12 +831,16 @@ HSTWRT:	DEFB	0
 UNACNT:	DEFB	0
 UNADSK:	DEFB	0
 UNATRK:	DEFW	0
-UNASEC:	DEFB	0
+UNASEC:	DEFW	0
 ERFLAG:	DEFB	0
 RSFLAG:	DEFB	0
 READOP:	DEFB	0
 WRTYPE:	DEFB	0
 DMAADR:	DEFW	0080h
+CURSPT:	DEFW	36			; the selected drive's records a track
+CURBLK:	DEFB	8			; and a block
+XDEST:	DEFW	0
+XLEN:	DEFW	0
 
 ; -- the console module's image, then (once it's copied to page 7 at cold boot) the BIOS's data ------------
 CONSIMG:				; build.py puts cons.z80's CONSLEN bytes here, in the system tracks
@@ -693,4 +852,8 @@ ALV1	EQU	CSV0+16
 CSV1	EQU	ALV1+22
 BSTACK	EQU	CSV1+16+96		; boot's stack, and the BDOS's callers' while warm booting
 SSTACK	EQU	BSTACK+64		; SCRCALL's
-DATAEND	EQU	SSTACK			; must be at or below HSTBUF, as must CONSIMG + CONSLEN: build.py checks
+CDPH	EQU	SSTACK			; the card drives' DPH addresses (0: none)
+CBASE	EQU	CDPH+2*NCARD		; and where each starts on the card
+DATAEND	EQU	CBASE+4*NCARD		; all at or below HSTBUF, as must CONSIMG + CONSLEN be: build.py checks
+POOL	EQU	DATAEND			; CARD.COM's to use
+POOLEND	EQU	HSTBUF

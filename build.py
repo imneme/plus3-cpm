@@ -11,11 +11,12 @@ What goes in:
   - Digital Research's CCP and BDOS (dr/OS2CCP.ASM, dr/OS3BDOS.ASM) through tools/asm8080.py, at DC00h and
     E400h;
   - the console font (font/tom-thumb.bdf, through tools/font4x8.py);
-  - the BIOS (src/bios.z80, F200h) and the bootstrap (src/boot.z80) through pasmo;
+  - the BIOS (src/bios.z80, F200h), its console module (src/cons.z80, page 7) and the bootstrap
+    (src/boot.z80) through sjasmplus;
   - DR's utilities (dr/bin) and disk/HELLO.ASM, unless --plain.
 The disk: the +3's 40 tracks of sectors 1-9, two reserved tracks, track 0 sector 1 the bootstrap (its bytes
 summing to 3, so the +3's Loader runs it), the rest of tracks 0 and 1 the system (DC00h-FDFFh), then the
-files. Needs Python 3 and pasmo (https://pasmo.speccy.org/).
+files. Needs Python 3 and sjasmplus (https://github.com/z00m128/sjasmplus), the Z80 assembler Barleycorn uses.
 """
 import shutil
 import subprocess
@@ -32,24 +33,24 @@ BUILD = ROOT / 'build'
 CCP, BDOS, BIOS, HSTBUF = 0xDC00, 0xE400, 0xF200, 0xFE00
 
 
-def pasmo(src, out, sym=None):
-    exe = shutil.which('pasmo')
+def assemble(src, out, sym=None):
+    exe = shutil.which('sjasmplus')
     if not exe:
-        sys.exit('build.py needs pasmo, the Z80 assembler: https://pasmo.speccy.org/')
-    r = subprocess.run([exe, '--bin', str(src), str(out)] + ([str(sym)] if sym else []), cwd=ROOT,
-                       capture_output=True, text=True)
+        sys.exit('build.py needs sjasmplus, the Z80 assembler: https://github.com/z00m128/sjasmplus')
+    r = subprocess.run([exe, '--nologo', f'--raw={out}'] + ([f'--sym={sym}'] if sym else []) + [str(src)],
+                       cwd=ROOT, capture_output=True, text=True)
     if r.returncode:
-        sys.exit(f'pasmo {src}:\n{r.stdout}{r.stderr}')
+        sys.exit(f'sjasmplus {src}:\n{r.stdout}{r.stderr}')
     return out.read_bytes()
 
 
 def symbols(path):
-    """pasmo's symbol file: NAME EQU 0ABCDH lines."""
+    """sjasmplus's symbol file: NAME: EQU 0x0000ABCD lines."""
     out = {}
     for line in path.read_text().splitlines():
         f = line.split()
         if len(f) == 3 and f[1] == 'EQU':
-            out[f[0]] = int(f[2].rstrip('Hh'), 16)
+            out[f[0].rstrip(':')] = int(f[2], 16)
     return out
 
 
@@ -67,10 +68,10 @@ def system(diag=False):
         for c in range(32, 128):
             r = g[c]
             f.write('\tDEFB\t' + ','.join(f'0{r[k] << 4 | r[k + 1]:02X}h' for k in range(0, 8, 2)) + '\n')
-    cons = pasmo(ROOT / 'src' / 'cons.z80', BUILD / 'cons.bin')
+    cons = assemble(ROOT / 'src' / 'cons.z80', BUILD / 'cons.bin')
     (BUILD / 'conslen.inc').write_text(f'CONSLEN\tEQU\t{len(cons)}\n')
-    bios = pasmo(ROOT / 'src' / 'bios.z80', BUILD / 'bios.bin', BUILD / 'bios.sym')
-    boot = pasmo(ROOT / 'src' / 'boot.z80', BUILD / 'boot.bin')
+    bios = assemble(ROOT / 'src' / 'bios.z80', BUILD / 'bios.bin', BUILD / 'bios.sym')
+    boot = assemble(ROOT / 'src' / 'boot.z80', BUILD / 'boot.bin')
     sym = symbols(BUILD / 'bios.sym')
     if sym['CONSIMG'] != BIOS + len(bios):
         sys.exit('the console module must follow the BIOS directly (CONSIMG is the BIOS\'s last label)')

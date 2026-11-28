@@ -80,7 +80,7 @@ Hello from CP/M on the Spectrum +3!
 | `tools/font4x8.py`, `font/tom-thumb.bdf` | the font, from Tom Thumb's BDF into 4-by-8 cells |
 | `tools/p3dsk.py` | makes and reads +3 disk images; from omse-ai |
 | `dr/bin/` | DR's utilities for the disk |
-| `build.py` | puts it all together: `python3 build.py` makes `build/plus3-cpm.dsk` (needs Python 3 and [pasmo](https://pasmo.speccy.org/)) |
+| `build.py` | puts it all together: `python3 build.py` makes `build/plus3-cpm.dsk` (needs Python 3 and [sjasmplus](https://github.com/z00m128/sjasmplus), the assembler Barleycorn uses) |
 | `tests/` | `python3 -m unittest discover -s tests` |
 
 The assembled CCP is the CCP Digital Research shipped, byte for byte, except for its serial number. The test
