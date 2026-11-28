@@ -166,20 +166,38 @@ JPHL:	JP	(HL)
 CONOUT:	LD	HL,PUTCH		; C = the character
 	JP	SCRCALL
 
-PUTCH:	LD	A,C
+; Control codes: CR, LF, BS; the ADM-3A's (and Kaypro's) ^K up, ^L right, ^^ home, ^Z clear, ESC = row
+; col (each + 32); the Kaypro's ^X clear to end of line, ^W to end of screen; and the VT52's ESC A B C D
+; (up down right left), ESC H home, ESC J and ESC K (clear to end of screen, of line), ESC Y row col.
+PUTCH:	LD	A,(ESCST)
+	OR	A
+	JP	NZ,ESCSEQ
+	LD	A,C
 	AND	7Fh
+	CP	32
+	JR	NC,PUTPR
 	CP	13
 	JR	Z,DOCR
 	CP	10
 	JR	Z,DOLF
 	CP	8
 	JR	Z,DOBS
-	CP	12
-	JR	Z,DOCLS
 	CP	26
 	JR	Z,DOCLS
-	CP	32
-	RET	C
+	CP	27
+	JR	Z,ESCGO
+	CP	11
+	JP	Z,DOUP
+	CP	12
+	JP	Z,DORIGHT
+	CP	30
+	JP	Z,DOHOME
+	CP	24
+	JP	Z,DOCLEOL
+	CP	23
+	JP	Z,DOCLEOS
+	RET
+PUTPR:
 	LD	B,A
 	LD	A,(CURX)		; at the edge from the last one: the line wraps now (not before, so a
 	CP	64			; line of exactly 64 followed by CR LF doesn't leave a blank line)
@@ -211,6 +229,103 @@ DOBS:	LD	A,(CURX)		; (at the edge, 64 -> 63: back onto the last character, as BS
 	RET
 DOCLS:	CALL	CLRSCR
 	RET
+ESCGO:	LD	A,1
+	LD	(ESCST),A
+	RET
+ESCSEQ:	CP	1			; the character after ESC
+	JR	NZ,ESC2
+	XOR	A
+	LD	(ESCST),A
+	LD	A,C
+	CP	'='
+	JR	Z,ESCPOS
+	CP	'Y'
+	JR	Z,ESCPOS
+	CP	'A'
+	JR	Z,DOUP
+	CP	'B'
+	JR	Z,DODOWN
+	CP	'C'
+	JR	Z,DORIGHT
+	CP	'D'
+	JP	Z,DOBS
+	CP	'H'
+	JR	Z,DOHOME
+	CP	'J'
+	JR	Z,DOCLEOS
+	CP	'K'
+	JR	Z,DOCLEOL
+	RET
+ESCPOS:	LD	A,2
+	LD	(ESCST),A
+	RET
+ESC2:	CP	2			; the row
+	JR	NZ,ESC3
+	LD	A,3
+	LD	(ESCST),A
+	LD	A,C
+	SUB	32
+	CP	24
+	JR	C,ESC2A
+	LD	A,23
+ESC2A:	LD	(CURY),A
+	RET
+ESC3:	XOR	A			; the column
+	LD	(ESCST),A
+	LD	A,C
+	SUB	32
+	CP	64
+	JR	C,ESC3A
+	LD	A,63
+ESC3A:	LD	(CURX),A
+	RET
+DOUP:	LD	A,(CURY)
+	OR	A
+	RET	Z
+	DEC	A
+	LD	(CURY),A
+	RET
+DODOWN:	LD	A,(CURY)
+	CP	23
+	RET	NC
+	INC	A
+	LD	(CURY),A
+	RET
+DORIGHT:
+	LD	A,(CURX)
+	CP	63
+	RET	NC
+	INC	A
+	LD	(CURX),A
+	RET
+DOHOME:	XOR	A
+	LD	(CURX),A
+	LD	(CURY),A
+	RET
+DOCLEOL:
+	LD	A,(CURX)		; spaces to the end of the line, the cursor where it was
+	PUSH	AF
+CEOL1:	LD	A,(CURX)
+	CP	64
+	JR	NC,CEOL2
+	LD	A,' '
+	CALL	DRAWCH
+	LD	HL,CURX
+	INC	(HL)
+	JR	CEOL1
+CEOL2:	POP	AF
+	LD	(CURX),A
+	RET
+DOCLEOS:
+	CALL	DOCLEOL
+	LD	A,(CURY)
+CEOS1:	INC	A
+	CP	24
+	RET	NC
+	PUSH	AF
+	CALL	CLRROW
+	POP	AF
+	JR	CEOS1
 
 ; the screen address of character row A, pixel line 0, column 0
 ROWADR:	LD	L,A
@@ -298,7 +413,7 @@ SCR2:	PUSH	BC
 	CP	23
 	JR	C,SCR1
 	LD	A,23
-	CALL	ROWADR
+CLRROW:	CALL	ROWADR			; A = a row: cleared
 	LD	B,8
 SCR3:	PUSH	BC
 	PUSH	HL
@@ -889,6 +1004,7 @@ MON1:	LD	A,04h			; Sense Drive Status until it's ready
 
 ; -- variables (zero in the image) ---------------------------------------------------
 MOTOR:	DEFB	0
+ESCST:	DEFB	0			; escape sequence: 0 none, 1 after ESC, 2 the row next, 3 the column
 CURMAP:	DEFB	RUNMAP
 SAVSP:	DEFW	0
 CURX:	DEFB	0

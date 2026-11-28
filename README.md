@@ -46,8 +46,12 @@ Hello from CP/M on the Spectrum +3!
   the BIOS at F200h, all in RAM page 3. Programs get 0100h-E3FFh (57K). The BIOS reaches the screen, in page
   7, by switching briefly to another paging mode that keeps page 3. It keeps a copy of the CCP and BDOS in
   page 6, so a warm boot doesn't read the disk.
-- **The screen** is 64 columns by 24 lines, in Tom Thumb, a 3-by-5-pixel font. It handles CR, LF, backspace,
-  and form feed or ^Z to clear. There's no cursor addressing yet.
+- **The screen** is 64 columns by 24 lines, in Tom Thumb, a 3-by-5-pixel font. Besides CR, LF and backspace
+  it takes the cursor codes of the terminals CP/M programs were usually set up for. From the ADM-3A (and
+  the Kaypro, which uses them): ESC = row column (each plus 32), ^K up, ^L right, ^^ home, ^Z clear. From
+  the Kaypro: ^X clear to the end of the line, ^W to the end of the screen. From the VT52: ESC Y row column,
+  ESC A, B, C and D (up, down, right, left), ESC H home, ESC J and ESC K (clear to the end of the screen, of
+  the line).
 - **The keyboard** is scanned directly and debounced. Interrupts stay off throughout.
 - **The disk** is driven directly through the +3's µPD765A, with Digital Research's deblocking algorithm for
   its 512-byte sectors. The format has the +3's geometry (40 tracks of nine 512-byte sectors), two system
@@ -56,7 +60,7 @@ Hello from CP/M on the Spectrum +3!
 - **Booting.** The +3's Loader runs track 0 sector 1 if its bytes sum to 3 (the +3 manual, chapter 8 part
   26). That sector is this disk's bootstrap. It loads the system from the two system tracks and starts the
   BIOS.
-- **Not yet:** drive B:, a printer, cursor addressing, and a run on real hardware.
+- **Not yet:** drive B:, a printer, inserting and deleting lines, and a run on real hardware.
 
 ## How it's made
 
