@@ -105,6 +105,23 @@ class OnAPlus3(unittest.TestCase):
         self.assertEqual(rows[14], 'abc')
         self.assertEqual(rows[20], 'Done.')
 
+    def test_6_keys_overlapping_at_speed(self):
+        """Melissa, typing at speed in Fuse, lost keys: each key went down before the last came up."""
+        zx = self.zx
+        prev = None
+        for ch in 'dir':
+            zx.press(ch.upper())
+            zx.run(2)
+            if prev:
+                zx.release(prev)
+            zx.run(2)
+            prev = ch.upper()
+        zx.release(prev)
+        zx.run(2)
+        zx.tap('ENTER')
+        self.until('A>#')
+        self.assertIn('A>dir\nA: ASM', cpmrun.screen(zx))
+
     def test_4_pip_copies(self):
         self.run_command('pip copy.com=hello.com')
         self.assertIn('Hello from CP/M on the Spectrum +3!', self.run_command('copy'))

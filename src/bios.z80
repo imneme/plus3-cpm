@@ -472,15 +472,14 @@ CIN2:	PUSH	AF
 	RET
 
 ; a new key down goes into KBUF, once two scans running agree on it and its shifts (so a shift pressed in
-; the middle of a scan, or with its key, can't be missed); a key held doesn't repeat; nothing down readies
-; for the next
+; the middle of a scan, or with its key, can't be missed). KHELD is the key taken last: while it stays down
+; it doesn't repeat, and any other key that settles is new, so a key pressed before the last one is let go
+; (as fingers do at speed) isn't lost; nothing down clears it.
 POLLKEY:
 	CALL	SCAN
 	CP	0FFh
 	JR	NZ,PK0
-	XOR	A
 	LD	(KHELD),A
-	DEC	A
 	LD	(KLAST),A
 	RET
 PK0:	LD	E,A
@@ -494,14 +493,11 @@ PK0:	LD	E,A
 	LD	A,H
 	CP	D
 	RET	NZ
-	LD	A,E
-PK1:	LD	E,A
 	LD	A,(KHELD)
-	OR	A
-	RET	NZ
-	INC	A
-	LD	(KHELD),A
+	CP	E
+	RET	Z
 	LD	A,E
+	LD	(KHELD),A
 	CALL	DECODE
 	OR	A
 	RET	Z
@@ -1010,7 +1006,7 @@ SAVSP:	DEFW	0
 CURX:	DEFB	0
 CURY:	DEFB	0
 KBUF:	DEFB	0
-KHELD:	DEFB	0
+KHELD:	DEFB	0FFh
 KLAST:	DEFB	0FFh
 KLASTS:	DEFB	0
 CAPSLK:	DEFB	0
