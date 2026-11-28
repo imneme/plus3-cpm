@@ -1,0 +1,110 @@
+-- Crate expectations, for CP/M on the Spectrum +3: Melissa O'Neill's Advent of Code 2022, day 5 (Supply Stacks),
+-- part 2, her CrateMover 9001, as a text edition by Ink-and-Paper Fern. Her ZX Spectrum BASIC drew each crate as a
+-- bright letter and left yellow wherever one had been; on the +3's 64-column CP/M screen each crate is its letter,
+-- and a dot stays where one has been, so the dots still show how tall each stack has ever grown. Her moves, popping
+-- each run from its lowest crate up so it lands in the order it left, are hers. The stacks and moves are our own
+-- (Barleycorn's examples/crates_d05.txt), lettered so the tops spell a message. The cursor moves by VT52 codes.
+
+const STACKS = str["KEHXUYHI", "MZME", "EBAEMS", "XSRXSUKJ", "RPTAKK", "FSDZLYL", "MDTZR", "OFF", "LTHRSGO"]
+const MOVES = byte[
+    2, 7, 8, 1, 3, 7, 4, 7, 5, 4, 1, 2, 2, 3, 5, 2, 2, 4, 5, 8, 3, 8, 5, 6, 1, 5, 9, 1, 3, 7,
+    7, 9, 1, 2, 1, 5, 2, 5, 1, 7, 3, 2, 10, 2, 6, 1, 9, 5, 10, 4, 1, 1, 7, 8, 2, 2, 3, 1, 8, 9,
+    1, 3, 7, 1, 2, 8, 5, 6, 5, 1, 7, 4, 9, 5, 8, 1, 9, 5, 1, 3, 4, 7, 1, 9, 1, 5, 1, 8, 8, 4,
+    1, 8, 4, 7, 9, 8, 7, 8, 5, 6, 5, 1, 1, 8, 7, 8, 1, 9, 6, 4, 5, 1, 7, 2, 4, 9, 6, 1, 1, 6,
+    3, 5, 7, 8, 6, 2, 5, 4, 6, 10, 1, 3, 1, 9, 6, 1, 1, 9, 10, 3, 6, 3, 5, 8, 4, 9, 1, 3, 1, 4,
+    2, 1, 4, 3, 7, 6, 1, 8, 5, 2, 2, 5, 4, 5, 8, 3, 4, 9, 6, 8, 4, 3, 9, 7, 2, 4, 7, 7, 2, 9,
+    3, 7, 1, 1, 9, 7, 4, 9, 6, 1, 4, 5, 3, 7, 5, 3, 1, 3, 4, 5, 6, 3, 4, 1, 5, 6, 9, 2, 9, 3,
+    2, 3, 6, 2, 4, 2, 1, 3, 4, 2, 3, 6, 2, 2, 7, 2, 7, 8, 10, 6, 4, 3, 9, 8, 5, 8, 5, 1, 5, 8,
+    10, 6, 1, 6, 6, 7, 1, 5, 8, 4, 7, 3, 5, 4, 9, 7, 6, 4, 8, 6, 7, 2, 9, 7, 1, 6, 3, 2, 9, 5,
+    5, 1, 5, 1, 7, 3, 1, 9, 2, 9, 5, 1, 1, 6, 5, 1, 2, 4, 2, 8, 5, 10, 1, 3, 6, 4, 1, 9, 1, 2,
+    3, 3, 4, 3, 3, 8, 4, 1, 8, 2, 9, 3, 1, 5, 7, 2, 8, 5, 5, 8, 1, 2, 5, 8, 1, 5, 9, 2, 7, 6,
+    1, 1, 6, 2, 5, 3, 1, 9, 3, 10, 7, 2, 2, 8, 6, 4, 2, 4, 3, 1, 5, 2, 3, 6, 2, 5, 9, 5, 2, 6,
+    2, 9, 2, 1, 5, 8, 7, 6, 2, 1, 1, 8, 1, 2, 1, 8, 2, 8, 9, 4, 1, 3, 4, 7, 1, 6, 1, 2, 4, 1,
+    10, 3, 1, 2, 3, 2, 2, 6, 2, 2, 6, 9, 2, 9, 3, 2, 3, 2, 2, 1, 9, 3, 7, 5, 4, 2, 8, 1, 9, 1,
+    1, 9, 1, 7, 8, 4, 1, 3, 7, 1, 7, 9, 2, 5, 9, 1, 5, 3, 2, 9, 3, 7, 2, 1, 1, 3, 4, 4, 2, 5,
+    7, 1, 6, 3, 5, 6, 10, 1, 9, 10, 6, 5, 1, 2, 7, 1, 5, 4, 2, 3, 8, 10, 1, 3, 4, 8, 5, 4, 3, 9,
+    2, 1, 9, 3, 9, 2, 1, 7, 3, 1, 1, 8, 3, 2, 6, 3, 3, 7, 8, 5, 9, 4, 5, 4, 2, 7, 2, 3, 6, 8,
+    1, 5, 4, 9, 4, 2, 1, 3, 5, 1, 7, 9, 1, 3, 5, 5, 4, 5, 1, 3, 5, 5, 5, 7, 3, 9, 5, 1, 4, 9,
+    1, 7, 6, 1, 9, 1, 3, 5, 1, 1, 9, 2, 10, 2, 7, 2, 2, 3, 9, 9, 3, 2, 1, 6, 2, 1, 3, 5, 8, 5,
+    8, 9, 8, 3, 7, 4, 1, 4, 2, 2, 4, 6, 2, 5, 4, 1, 2, 7, 9, 8, 7, 3, 6, 2, 1, 6, 9, 1, 2, 6,
+    6, 3, 5, 1, 4, 2, 8, 3, 4, 2, 2, 9, 3, 5, 2, 3, 9, 1, 10, 5, 1, 7, 1, 5, 4, 1, 6, 8, 4, 9,
+    1, 4, 1, 6, 6, 3, 3, 8, 1, 6, 9, 1, 4, 9, 2, 1, 1, 3, 5, 2, 4, 6, 5, 2, 10, 1, 5, 2, 3, 7,
+    4, 5, 9, 5, 3, 1, 1, 9, 3, 1, 1, 2, 1, 3, 5, 1, 1, 2, 2, 4, 6, 3, 9, 7, 1, 6, 3, 3, 4, 5,
+    9, 5, 1, 5, 2, 6, 7, 7, 3, 1, 7, 3, 7, 7, 5, 7, 3, 1, 7, 5, 8, 1, 3, 8, 3, 6, 4, 8, 7, 1,
+    1, 3, 8, 2, 5, 3, 2, 3, 8, 2, 4, 6, 3, 8, 6, 6, 1, 5, 1, 1, 3, 7, 1, 3, 8, 1, 5, 4, 3, 6,
+    1, 4, 5, 8, 5, 8, 4, 2, 7, 1, 3, 4, 2, 7, 5, 2, 7, 5, 9, 5, 4, 3, 1, 2, 3, 1, 3, 3, 8, 5,
+    6, 4, 5, 3, 3, 1, 1, 4, 6, 3, 1, 3, 2, 4, 1, 3, 7, 2, 4, 3, 1, 8, 6, 1, 5, 5, 7, 1, 3, 9,
+    1, 9, 6, 1, 4, 9, 3, 5, 4, 5, 2, 3, 3, 5, 6, 5, 1, 4, 3, 3, 5, 2, 3, 2, 6, 1, 8, 1, 5, 4,
+    2, 5, 6, 9, 8, 3, 7, 6, 4, 8, 8, 6, 4, 6, 7, 10, 4, 1, 1, 2, 1, 1, 9, 7, 1, 2, 9, 9, 7, 9,
+    8, 9, 1, 1, 6, 9, 6, 1, 7, 2, 9, 8, 2, 4, 8, 4, 8, 9, 2, 6, 5, 5, 3, 9, 4, 3, 4, 4, 7, 6,
+    6, 4, 7, 1, 8, 1, 8, 1, 5, 5, 1, 8, 3, 1, 3, 2, 2, 7, 3, 8, 4, 2, 6, 4, 1, 8, 9, 1, 5, 8,
+    3, 3, 1, 8, 9, 6, 8, 6, 1, 6, 4, 7, 8, 7, 1, 5, 5, 6, 4, 7, 1, 4, 1, 2, 9, 1, 6, 1, 6, 5]
+
+var crates = grid[byte](10, 55)            -- her S$(stack, height), counted from 1
+var top: int[10]                           -- her S(stack)
+var src = 0
+var dst = 0
+var b: byte = 0                            -- her B$, the crate in the crane's hands
+
+func at(r: int, c: int)                    -- VT52: ESC Y, then row and column, each plus 32
+  print chr(27); "Y"; chr(byte(32 + r)); chr(byte(32 + c));
+end
+
+func pop_stack()                           -- her @popStack: the crate just above the top, and a dot where it was
+  var x = top[src] + 1
+  b = crates[src, x]
+  top[src] = x
+  crates[src, x] = ' '
+  at(src + 1, x + 1)
+  print ".";
+end
+
+func push_stack()                          -- her @pushStack: the crate on top, as its letter
+  var x = top[dst] + 1
+  crates[dst, x] = b
+  top[dst] = x
+  at(dst + 1, x + 1)
+  print chr(b);
+end
+
+func main()
+  print chr(27); "H"; chr(27); "J";        -- home, and clear the screen
+  at(0, 0)
+  print "CRATE EXPECTATIONS: Melissa's CrateMover 9001, on a +3";
+  for i in 1..10 do
+    at(i + 1, 0)
+    print i; ":";
+    dst = i
+    var s = STACKS[i - 1]
+    for j in 0..int(s.len) do
+      b = s[j]
+      push_stack()
+    end
+  end
+  at(14, 22); print "+-----------------+";
+  at(15, 22); print "| CrateMover 9001 |";
+  at(16, 22); print "+-----------------+";
+  var k = 0
+  var turn = 0
+  while k < int(MOVES.len) do
+    var count = int(MOVES[k])
+    src = int(MOVES[k + 1])
+    dst = int(MOVES[k + 2])
+    k += 3
+    turn += 1
+    at(12, 0)
+    print "Turn "; turn; ": move "; count; " from "; src; " to "; dst; "   ";
+    if src != dst then
+      top[src] -= count                    -- the run's lowest crate is just above the new top,
+      for c in 0..count do                 -- so taking them from there up keeps their order
+        pop_stack()
+        push_stack()
+      end
+      top[src] -= count
+    end
+  end
+  at(18, 0)
+  print "Tops code: ";
+  for i in 1..10 do print chr(crates[i, top[i]]); end
+  at(20, 0)
+end

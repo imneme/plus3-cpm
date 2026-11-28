@@ -5,6 +5,7 @@
     python3 build.py OUT.dsk --plain the system alone
     python3 build.py OUT.dsk X.COM   the system, the utilities, and X.COM
     python3 build.py OUT.dsk --diag  a diagnostic disk: a failed disk operation prints the controller's bytes
+    python3 build.py OUT.dsk --demos the demos disk for drive B: (demos/*.COM; see demos/README.md)
 
 What goes in:
   - Digital Research's CCP and BDOS (dr/OS2CCP.ASM, dr/OS3BDOS.ASM) through tools/asm8080.py, at DC00h and
@@ -84,8 +85,11 @@ def disk(files=(), plain=False, diag=False):
 
 def main():
     args = sys.argv[1:]
-    plain, diag = '--plain' in args, '--diag' in args
-    args = [a for a in args if a not in ('--plain', '--diag')]
+    plain, diag, demos = '--plain' in args, '--diag' in args, '--demos' in args
+    args = [a for a in args if a not in ('--plain', '--diag', '--demos')]
+    if demos:
+        plain = True
+        args = args[:1] + [str(p) for p in sorted((ROOT / 'demos').glob('*.COM'))] + args[1:]
     out = Path(args[0]) if args else BUILD / 'plus3-cpm.dsk'
     d, nbios = disk(args[1:], plain, diag)
     out.parent.mkdir(parents=True, exist_ok=True)

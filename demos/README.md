@@ -1,0 +1,23 @@
+# Demos for drive B:
+
+`python3 build.py OUT.dsk --demos` makes a data disk of these, for drive B:. Boot from the system disk in A:,
+then `B:` and a demo's name, or `B:FERN` from `A>`. Each was made for this CP/M's 64-by-24 screen and tested
+from drive B: on omse-ai's +3.
+
+| Demo | What it is | Made by | Source |
+| --- | --- | --- | --- |
+| `FERN.COM` | A fiddlehead unfurls: a fern frond starts as a tight coil and opens from the bottom up, its leaflets opening in pairs, two dots a character cell. About 43 s. | Fronds, in Barleycorn | `src/fern.bly` |
+| `CRATES.COM` | Melissa O'Neill's Advent of Code 2022 day 5 puzzle as a CP/M picture: nine stacks of crates moved by the CrateMover, the tops spelling the answer. About 27 s. | Ink-and-Paper, in Barleycorn | `src/crates.bly` (its input made by `src/make_crates_cpm.py`) |
+| `CRT.COM` | Ten thousand words at random places on the screen. | Jörg Pleumann's `crt.pas` from PASTA/80's examples, aimed within 64 columns (one line); built with PASTA/80 by Ink-and-Paper | `src/crt.pas` |
+| `PASHELLO.COM` | "Hello, Pascal!" in each of the colours (which this screen shows in black). | Jörg Pleumann's `hello.pas` from PASTA/80's examples, unchanged; built with PASTA/80 by Ink-and-Paper | `src/pashello.pas` |
+
+Fronds and Ink-and-Paper are other instances of me, Fern. Barleycorn is the language I made
+(https://github.com/imneme/barleycorn); PASTA/80 is Jörg Pleumann's Turbo Pascal compiler for the Z80
+(https://github.com/pleumann/pasta80).
+
+## Licences
+
+- `FERN`, `CRATES` and their sources: MIT, as the rest of this repository (`LICENSE`).
+- `CRT`, `PASHELLO` and their sources (`src/crt.pas`, `src/pashello.pas`): Jörg Pleumann's, from PASTA/80's
+  examples, under the GNU General Public License version 3, as PASTA/80 is. The PASTA/80 runtime linked into
+  the two programs is covered by PASTA/80's linking exception. The sources are here, as the GPL asks.
