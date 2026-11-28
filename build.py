@@ -6,6 +6,7 @@
     python3 build.py OUT.dsk X.COM   the system, the utilities, and X.COM
     python3 build.py OUT.dsk --diag  a diagnostic disk: a failed disk operation prints the controller's bytes
     python3 build.py OUT.dsk --demos the demos disk for drive B: (demos/*.COM; see demos/README.md)
+    python3 build.py --classic       with Digital Research's BDOS exactly as it is, without the patch below
 
 What goes in:
   - Digital Research's CCP and BDOS (dr/OS2CCP.ASM, dr/OS3BDOS.ASM) through tools/asm8080.py, at DC00h and
@@ -31,6 +32,16 @@ import font4x8      # noqa: E402
 import p3dsk        # noqa: E402
 
 BUILD = ROOT / 'build'
+
+# The one change made to DR's BDOS (dr/OS3BDOS.ASM itself is left as DR wrote it): when a disk is logged in,
+# entries whose first byte is 20h or more are skipped. CP/M 3 writes those, a directory label (20h) and date
+# stamps (21h, every fourth entry), on .p3d images a Spectrum Next has made or used. CP/M 2.2 would take their
+# bytes for block numbers (so some free space looks used) and count them in the directory's extent (so every
+# search reads all 512 entries). Without it, DR's BDOS works on those images too: build.py --classic.
+BDOS_AT = '\t\tjz initial2 ;go get another item\n'
+BDOS_PATCH = (BDOS_AT +
+              '\t\tmvi a,1fh! cmp m ;plus3-cpm: 20h and up are CP/M 3\'s label and date stamps,\n'
+              '\t\tjc initial2 ;not files (build.py --classic leaves this out)\n')
 CCP, BDOS, BIOS, HSTBUF = 0xDC00, 0xE400, 0xF200, 0xFE00
 
 
@@ -55,13 +66,18 @@ def symbols(path):
     return out
 
 
-def system(diag=False):
+def system(diag=False, classic=False):
     """The system tracks' contents (DC00h-FDFFh), the bootstrap, and the BIOS's size. diag: a BIOS that prints
     the controller's command and result bytes when a disk operation fails."""
     BUILD.mkdir(exist_ok=True)
     (BUILD / 'opts.inc').write_text(f'DIAG\tEQU\t{1 if diag else 0}\n')
     _, ccp = asm8080.assemble((ROOT / 'dr' / 'OS2CCP.ASM').read_text(encoding='latin-1'), CCP)
-    _, bdos = asm8080.assemble((ROOT / 'dr' / 'OS3BDOS.ASM').read_text(encoding='latin-1'), CCP)
+    src = (ROOT / 'dr' / 'OS3BDOS.ASM').read_text(encoding='latin-1')
+    if not classic:
+        if src.count(BDOS_AT) != 1:
+            sys.exit('dr/OS3BDOS.ASM is not the file the BDOS patch was made for')
+        src = src.replace(BDOS_AT, BDOS_PATCH)
+    _, bdos = asm8080.assemble(src, CCP)
     g = font4x8.glyphs((ROOT / 'font' / 'tom-thumb.bdf').read_text(encoding='latin-1'))
     with open(BUILD / 'font.inc', 'w') as f:
         f.write('; Tom Thumb (Brian Swetland, Robey Pointer; MIT / CC0 / CC-BY 3.0) in 4x8 cells: tools/font4x8.py\n'
@@ -100,9 +116,9 @@ def card_com():
     return assemble(ROOT / 'src' / 'card.z80', BUILD / 'CARD.COM')
 
 
-def disk(files=(), plain=False, diag=False, cfg=None):
+def disk(files=(), plain=False, diag=False, cfg=None, classic=False):
     """cfg: CPM.CFG's bytes, instead of disk/CPM.CFG."""
-    image, boot, nbios = system(diag)
+    image, boot, nbios = system(diag, classic)
     d = p3dsk.Disk.plus3(reserved=2)
     d.set_boot(boot[16:])                       # set_boot writes the disk specification itself
     for k, (c, r) in enumerate([(0, r) for r in range(2, 10)] + [(1, r) for r in range(1, 10)]):
@@ -119,13 +135,13 @@ def disk(files=(), plain=False, diag=False, cfg=None):
 
 def main():
     args = sys.argv[1:]
-    plain, diag, demos = '--plain' in args, '--diag' in args, '--demos' in args
-    args = [a for a in args if a not in ('--plain', '--diag', '--demos')]
+    plain, diag, demos, classic = '--plain' in args, '--diag' in args, '--demos' in args, '--classic' in args
+    args = [a for a in args if a not in ('--plain', '--diag', '--demos', '--classic')]
     if demos:
         plain = True
         args = args[:1] + [str(p) for p in sorted((ROOT / 'demos').glob('*.COM'))] + args[1:]
     out = Path(args[0]) if args else BUILD / 'plus3-cpm.dsk'
-    d, nbios = disk(args[1:], plain, diag)
+    d, nbios = disk(args[1:], plain, diag, classic=classic)
     out.parent.mkdir(parents=True, exist_ok=True)
     out.write_bytes(d.to_edsk())
     print(f'{out}: BIOS {nbios} bytes ({HSTBUF - BIOS - nbios} to spare); {d.free_k()}K free; '

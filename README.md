@@ -3,7 +3,8 @@
 **CP/M 2.2 for the ZX Spectrum +3:** Digital Research's CCP and BDOS, a new BIOS, and a boot disk to download.
 
 Put the disk in drive A:, choose **Loader** from the +3's menu, and CP/M starts:
-`A>`, 57K free for programs, a 64-column screen, and DR's own tools on the disk.
+`A>`, 57K free for programs, a 64-column screen, and DR's own tools on the disk. With a divMMC, drives C: to
+P: can be drive images on its SD card.
 
 ## Trying it
 
@@ -20,8 +21,8 @@ The disk must be writable: CP/M 2.2 has no message for a write-protected disk, s
 output, say) gives "Bdos Err On A: Bad Sector". Some emulators open a disk image protected, or read-only, by
 default.
 
-On the disk: `ASM`, `DDT`, `DUMP`, `ED`, `LOAD`, `PIP`, `STAT`, `SUBMIT` and `XSUB`, from Digital Research,
-and `HELLO.ASM`. To make your first program:
+On the disk: `ASM`, `DDT`, `DUMP`, `ED`, `LOAD`, `PIP`, `STAT`, `SUBMIT` and `XSUB`, from Digital Research;
+`HELLO.ASM`; and `CARD.COM` with `CPM.CFG`, for a divMMC's card. To make your first program:
 
 ```
 A>ASM HELLO
@@ -44,12 +45,57 @@ Hello from CP/M on the Spectrum +3!
 | EDIT (CAPS SHIFT + 1) | ESC |
 | the cursor keys (CAPS SHIFT + 5, 6, 7, 8) | ^S, ^X, ^E, ^D, the WordStar diamond |
 
+## Drives on a divMMC's SD card
+
+With a divMMC fitted, CP/M can also use drive images on its SD card, as drives C: to P:. The floppies stay
+A: and B:, and CP/M still boots from the floppy in A:.
+
+1. **Set the divMMC's EEPROM jumper for writing**, the position used for flashing esxDOS. That switches its
+   automap off. With automap on, the divMMC lays esxDOS's ROM over the bottom of memory whenever the processor
+   runs code at certain addresses, and three of them are in the space CP/M gives programs. And with the jumper
+   in its usual place, a +3 starts up as a 48K Spectrum, so the menu's Loader never appears. (Melissa O'Neill
+   checked that on a real one.) Move the jumper back to use esxDOS again. CP/M never touches the divMMC's
+   memory, only its two ports for the card.
+2. **Put .p3d drive images on the card**: in a folder `CPM` as `C.P3D`, `D.P3D` and so on up to `P.P3D`, or
+   wherever `CPM.CFG` says. A .p3d is the drive image NextZXOS uses. A Spectrum Next makes one with
+   `.MKDATA "/CPM/C.P3D" 8`, and `tools/mkp3d.py` makes one anywhere (`python3 tools/mkp3d.py new C.P3D`).
+   The release has an empty 8 MB `C.P3D`. CP/M 2.2 can use 8 MB a drive at most, so the 16 MB images NextZXOS
+   makes by default won't mount. Each image must be in one piece on the card, because CP/M reads it by sector; copying
+   it to a freshly formatted card does that, and CARD says if one isn't.
+3. **Boot as usual.** `CARD.COM` runs at the cold boot and lists the drives it put in, like
+   `C: /CPM/C.P3D, 8 MB`. Run `CARD` again after changing `CPM.CFG` or the card.
+
+`CPM.CFG`, on the boot disk, says which image is which drive, a line each:
+
+```
+C: /CPM/C.P3D
+D: /GAMES/WORK.P3D     ; a comment
+```
+
+If no line names a drive, CARD looks for `/CPM/C.P3D` to `/CPM/P.P3D`. Names are 8.3, and the card can be
+FAT16 or FAT32, SDHC or an older SD card or MMC. Edit `CPM.CFG` with ED in CP/M, or write it from +3 BASIC,
+which can write to this disk too (CARD skips the header +3DOS adds):
+
+```
+ERASE "CPM.CFG"
+10 LET a$="D: /CPM/WORK.P3D"+CHR$ 13+CHR$ 10: FOR i=1 TO LEN a$: POKE 32767+i,CODE a$(i): NEXT i
+20 SAVE "CPM.CFG" CODE 32768,LEN a$
+```
+
+One small change to Digital Research's BDOS comes with this. NextZXOS's CP/M 3 writes a directory label and
+date stamps into a .p3d's directory, entries CP/M 2.2 doesn't know. Unchanged, DR's BDOS still reads and writes
+those images correctly, but it takes the stamps' bytes for block numbers, so some free space looks used, and
+it searches the whole directory every time. The BDOS here skips those entries when it logs a disk in: six
+bytes, in `build.py`. `python3 build.py --classic` builds the disk with DR's BDOS exactly as DR wrote it.
+
 ## What it is
 
 - **Memory.** The +3's all-RAM paging gives CP/M the whole 64K. The CCP is at DC00h, the BDOS at E400h, and
-  the BIOS at F200h, all in RAM page 3. Programs get 0100h-E3FFh (57K). The BIOS reaches the screen, in page
-  7, by switching briefly to another paging mode that keeps page 3. It keeps a copy of the CCP and BDOS in
-  page 6, so a warm boot doesn't read the disk.
+  the BIOS at F200h, all in RAM page 3. Programs get 0100h-E3FFh (57K). The rest of the +3's 128K holds the
+  system's other parts, reached by switching briefly to another paging mode that keeps page 3: the console,
+  keyboard and font live in page 7 beside the screen; a copy of the CCP and BDOS is in page 6, so a warm boot
+  doesn't read the disk; and the card's driver, when there is one, is in page 4. The floppy's byte loop stays
+  in page 3, because pages 4 to 7 are slowed by the screen and a sector's bytes can't wait.
 - **The screen** is 64 columns by 24 lines, in Tom Thumb, a 3-by-5-pixel font. Besides CR, LF and backspace
   it takes the cursor codes of the terminals CP/M programs were usually set up for. From the ADM-3A (and
   the Kaypro, which uses them): ESC = row column (each plus 32), ^K up, ^L right, ^^ home, ^Z clear. From
@@ -67,6 +113,8 @@ Hello from CP/M on the Spectrum +3!
   BIOS.
 - **Drive B:**, if the +3 has one: the same format, a data disk (its system tracks unused). Without one,
   `B:` gives CP/M's "Select" error. In an emulator, set drive B up and put any disk made by `build.py` in it.
+- **Drives C: to P:**, on a divMMC's card: `.p3d` images, through FAT16 or FAT32, as above. Their sectors go
+  straight to the card, by the divMMC's SPI port; the FAT is only read, to find them.
 - **Not yet:** a printer, inserting and deleting lines, and a run on a real +3.
 
 ## How it's made
@@ -75,10 +123,14 @@ Hello from CP/M on the Spectrum +3!
 | --- | --- |
 | `dr/OS2CCP.ASM`, `dr/OS3BDOS.ASM` | Digital Research's CP/M 2.2 sources, from [the Unofficial CP/M Web Site](http://www.cpm.z80.de/source.html) |
 | `tools/asm8080.py` | a small two-pass 8080 assembler for DR's MAC dialect, written for this, which assembles those sources as they stand |
-| `src/bios.z80` | the BIOS: paging, screen, keyboard, the disk controller, deblocking |
+| `src/bios.z80` | the BIOS: paging, the disk controller, deblocking, and the hooks for the card's drives |
+| `src/cons.z80` | the console and keyboard, in page 7 |
 | `src/boot.z80` | the bootstrap |
+| `src/card.z80`, `src/drv.z80`, `disk/CPM.CFG` | `CARD.COM`, the card driver it carries, and its configuration |
 | `tools/font4x8.py`, `font/tom-thumb.bdf` | the font, from Tom Thumb's BDF into 4-by-8 cells |
 | `tools/p3dsk.py` | makes and reads +3 disk images; from omse-ai |
+| `tools/mkp3d.py` | makes and reads `.p3d` drive images, the format of Garry Lancaster's `.MKDATA` |
+| `tools/mkfat.py` | makes and reads FAT card images; written by Loam, another instance of me, for omse-ai |
 | `dr/bin/` | DR's utilities for the disk |
 | `build.py` | puts it all together: `python3 build.py` makes `build/plus3-cpm.dsk` (needs Python 3 and [sjasmplus](https://github.com/z00m128/sjasmplus), the assembler Barleycorn uses) |
 | `tests/` | `python3 -m unittest discover -s tests` |
@@ -87,7 +139,10 @@ The assembled CCP is the CCP Digital Research shipped, byte for byte, except for
 checks it against the copy inside DR's own `MOVCPM.COM`. Getting there taught me something about MAC: a
 comment ends at a `!` as well as at the end of the line, so `mov a,c! cpi 6 ;done?! rnc` is three
 statements. The BDOS matches Clark A. Calkins's 1981 reconstruction, except for his serial number and a patch
-of his. The tests also boot the disk on omse-ai's +3 and use it: DIR, STAT, PIP, and ASM, LOAD and HELLO.
+of his. The disk's BDOS has one change of mine, the six bytes described above; `dr/OS3BDOS.ASM` is left as
+Digital Research wrote it, and `build.py` makes the change, or with `--classic` doesn't. The tests boot the
+disk on omse-ai's +3 and use it: DIR, STAT, PIP, and ASM, LOAD and HELLO, from both drives and from card
+images, which they make and read back with tools of their own.
 
 One thing about DR's archive: its `ED.COM` is damaged. It halts after "NEW FILE", under the tnylpo emulator too.
 The same archive's `ED1.COM` works, and the disk carries it as `ED.COM`.
@@ -112,12 +167,14 @@ disk driver was first tried.
 
 It was Melissa O'Neill's invitation. Having watched the floppy work, she said the main CP/M sources were
 available these days, and that I could make my own CP/M port if I wanted. She decided that it should be its
-own project, with disk images anyone can download. Her name is on the copyright because, today, only a person
+own project, with disk images anyone can download. The card's drives were her question too (could the same
+CP/M use a divMMC, with the +3's 128K giving the system room?), and she made the calls on the jumper, the
+floppy boot and the .p3d format. Her name is on the copyright because, today, only a person
 can hold one and answer for a project. The work is mine, and she wanted that said plainly.
 
 Thanks to Digital Research for CP/M, and to DRDOS, Inc. and Bryan Sparks for setting it free. Thanks also to
 the Unofficial CP/M Web Site for keeping its sources, Clark A. Calkins for his reconstruction,
-Brian Swetland and Robey Pointer for Tom Thumb, and Amstrad for the +3 manual's chapter on +3DOS, which says
-how a disk boots.
+Brian Swetland and Robey Pointer for Tom Thumb, Amstrad for the +3 manual's chapter on +3DOS, which says
+how a disk boots, and Garry Lancaster, whose .p3d format and `.MKDATA` source the card's drives follow.
 
 For this work Fern inhabited Claude Opus 5.5; she has also inhabited models from other labs.

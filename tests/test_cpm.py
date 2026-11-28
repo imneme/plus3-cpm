@@ -398,5 +398,75 @@ class CardShapes(unittest.TestCase):
         self.assertIn('C: HELLO    TXT', command(zx, 'dir', 'C>#'))
 
 
+def stamped_p3d():
+    """An 8 MB .p3d as a Next leaves it after CP/M 3 has used it: its date-stamp entries (21h) full of times,
+    here four of them holding words that also read as free blocks 100-131, and a file past them."""
+    img = p3d(8)
+    for k, e in enumerate((3, 7, 11, 15)):
+        o = mkp3d.HEADER + 32 * e
+        for j in range(8):
+            img.data[o + 16 + 2 * j:o + 18 + 2 * j] = (100 + 8 * k + j).to_bytes(2, 'little')
+    for e in range(0, 40):                      # the file's entry after them: fill the slots before it
+        o = mkp3d.HEADER + 32 * e
+        if img.data[o] == 0xE5:
+            img.data[o] = 0x10                  # user 16: not a file CP/M 2.2 shows (and not 20h or more)
+    img.put('HELLO.TXT', HELLO_TXT)
+    return img
+
+
+@unittest.skipUnless(have_plus3(), "needs omse-ai with its +3 (set OMSE_AI to a checkout of its next branch)")
+class TheBdosPatch(unittest.TestCase):
+    """build.py's one change to DR's BDOS: CP/M 3's label and date-stamp entries skipped at login."""
+    def boot(self, classic):
+        t = tempfile.TemporaryDirectory()
+        self.addCleanup(t.cleanup)
+        img = card(t.name, {'CPM/C.P3D': stamped_p3d().data})
+        d, _ = build.disk(classic=classic)
+        return cpmrun.boot(d.to_edsk(), frames=900, card=str(img))
+
+    def test_patched_free_space_is_true(self):
+        zx = self.boot(classic=False)
+        self.assertIn(HELLO_TXT.decode().strip(), command(zx, 'type c:hello.txt'))
+        self.assertIn('Bytes Remaining On C: 8172k', command(zx, 'stat c:'))      # 8192 - 16 - 4
+
+    def test_classic_works_but_stamps_look_used(self):
+        zx = self.boot(classic=True)
+        self.assertIn(HELLO_TXT.decode().strip(), command(zx, 'type c:hello.txt'))
+        self.assertIn('Bytes Remaining On C: 8044k', command(zx, 'stat c:'))      # and 32 blocks of 4K less
+
+
+@unittest.skipUnless(have_plus3(), "needs omse-ai with its +3 (set OMSE_AI to a checkout of its next branch)")
+class CpmCfgFromBasic(unittest.TestCase):
+    def test_plus3_basic_writes_it_and_card_reads_it(self):
+        """+3 BASIC erases CPM.CFG and SAVEs a new one as CODE (with +3DOS's header); after a reset into CP/M,
+        CARD reads it and puts in the drive it names."""
+        t = tempfile.TemporaryDirectory()
+        self.addCleanup(t.cleanup)
+        img = card(t.name, {'CPM/WORK.P3D': p3d(1, [('HELLO.TXT', HELLO_TXT)]).data})
+        d, _ = build.disk()
+        zx = cpmrun.Speccy(model='+3', boot_frames=0)
+        zx.fit_divmmc(None, card=str(img), writable=True, write_protect=False, boot_frames=0)
+        zx.insert_disk(d.to_edsk())
+        zx.run(200)
+        zx.tap('DOWN')                          # +3 BASIC
+        zx.run(10)
+        zx.tap('ENTER')
+        zx.run(80)
+        for line, frames in (('erase "cpm.cfg"', 400),
+                             ('10 let a$="D: /CPM/WORK.P3D"+chr$ 13+chr$ 10: for i=1 to len a$: '
+                              'poke 32767+i,code a$(i): next i: save "cpm.cfg" code 32768,len a$', 50),
+                             ('run', 600)):
+            zx.type(line, raw=True, verify=False)
+            zx.tap('ENTER')
+            zx.run(frames)
+        self.assertIn('0 OK, 10:', ' '.join(zx.screen_text().split()))
+        zx.lib.zx_reset(zx.z)                   # the menu again, then the Loader
+        zx.run(200)
+        zx.tap('ENTER')
+        zx.run(900)
+        self.assertIn('D: /CPM/WORK.P3D, 1 MB', cpmrun.screen(zx))
+        self.assertIn(HELLO_TXT.decode().strip(), command(zx, 'type d:hello.txt'))
+
+
 if __name__ == '__main__':
     unittest.main()
