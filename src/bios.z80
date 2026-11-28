@@ -1068,12 +1068,9 @@ SEEKEND:
 	LD	A,(RESBUF)
 	CP	80h			; nothing yet
 	JR	Z,SEEKEND
-	AND	23h			; seek end, this unit? (READY changes come too)
-	LD	B,A
-	LD	A,(HSTDSK)
-	OR	20h
-	CP	B
-	JR	NZ,SEEKEND
+	AND	20h			; a seek's end (READY changes come too, without SE). Not checked
+	JR	Z,SEEKEND		; against the unit: only one seek is ever in flight, and Fuse's
+					; unit bits here can be stale (B: hung on it)
 	LD	A,(RESBUF)
 	AND	0C0h
 	RET	Z
