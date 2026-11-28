@@ -12,6 +12,7 @@
 ; Bit 3 of 1FFD is the disk motor; `motor` holds it. Interrupts stay off: the keyboard is polled, and the
 ; motor goes off after a while with nothing to do.
 
+	INCLUDE	"build/opts.inc"	; DIAG, from build.py
 CCP	EQU	0DC00h
 BDOS	EQU	0E406h			; the BDOS's entry: past its six-byte serial number
 CPMLEN	EQU	0F200h-CCP		; the CCP and BDOS together
@@ -60,8 +61,12 @@ DPB0:	DEFW	36			; SPT: 128-byte records a track (9 x 512 / 128)
 	DEFW	16			; CKS: (DRM + 1) / 4
 	DEFW	2			; OFF: two reserved tracks
 
+	IF	DIAG
+SIGNON:	DEFB	'plus3-cpm DIAGNOSTIC: disk errors print [cmd ST0 ST1 ST2 C H R N]', 13, 10, 0
+	ELSE
 SIGNON:	DEFB	'omse-ai +3 CP/M 2.2 (57K): CCP and BDOS by Digital Research,', 13, 10
 	DEFB	'BIOS by Fern. Font: Tom Thumb.', 13, 10, 0
+	ENDIF
 
 ; -- cold and warm boot -----------------------------------------------------------
 BOOT:	DI
@@ -876,9 +881,51 @@ XFDONE:	CALL	FDCRES
 	CALL	RESOK
 	RET	Z
 	DJNZ	XF1
+	IF	DIAG
+	CALL	SHOWRES
+	ENDIF
 	LD	A,1
 	LD	(ERFLAG),A
 	RET
+
+	IF	DIAG
+; the diagnostic build: a failed disk operation prints [command, then the seven result bytes] in hex
+SHOWRES:
+	LD	C,'['
+	CALL	CONOUT
+	LD	A,(XCMD)
+	CALL	HEXA
+	LD	HL,RESBUF
+	LD	B,7
+SR1:	PUSH	BC
+	PUSH	HL
+	LD	C,' '
+	CALL	CONOUT
+	POP	HL
+	PUSH	HL
+	LD	A,(HL)
+	CALL	HEXA
+	POP	HL
+	POP	BC
+	INC	HL
+	DJNZ	SR1
+	LD	C,']'
+	JP	CONOUT
+HEXA:	PUSH	AF
+	RRCA
+	RRCA
+	RRCA
+	RRCA
+	CALL	HEX1
+	POP	AF
+HEX1:	AND	0Fh
+	ADD	A,90h
+	DAA
+	ADC	A,40h
+	DAA
+	LD	C,A
+	JP	CONOUT
+	ENDIF
 
 ; Z if the result was a success: normal termination, or (no TC on a +3) AT with only EN in ST1
 RESOK:	LD	A,(RESBUF)
