@@ -68,7 +68,19 @@ BOOT61:	LD	A,(HL)
 	POP	HL
 	INC	HL
 	JR	BOOT61
-BOOT62:	LD	A,03h			; Specify: SRT A (12 ms a step at 4 MHz), HUT F, HLT 1, non-DMA (as +3DOS)
+BOOT62:	LD	BC,FDCMSR		; no floppy controller (a +2A)? its port reads FFh, as +3DOS tests
+	IN	A,(C)
+	INC	A
+	JR	NZ,BOOT63
+	INC	A
+	LD	(NOFDC),A
+	LD	HL,(RDORG)		; a RAM disk for A:, if the tape booter left one
+	LD	DE,'R' + 256*'D'
+	OR	A
+	SBC	HL,DE
+	RET	NZ
+	JP	RDORG+2
+BOOT63:	LD	A,03h			; Specify: SRT A (12 ms a step at 4 MHz), HUT F, HLT 1, non-DMA (as +3DOS)
 	CALL	FDCOUT
 	LD	A,0AFh
 	CALL	FDCOUT
@@ -303,6 +315,9 @@ READHST:
 	LD	A,(HSTDSK)
 	CP	2
 	JR	NC,CARDHST
+	LD	A,(NOFDC)
+	OR	A
+	JP	NZ,RDORG+5
 	CALL	PREP
 	RET	NZ
 	LD	A,46h			; Read Data, MFM
@@ -313,6 +328,9 @@ WRITEHST:
 	LD	A,(HSTDSK)
 	CP	2
 	JR	NC,CARDHST
+	LD	A,(NOFDC)
+	OR	A
+	JP	NZ,RDORG+8
 	CALL	PREP
 	RET	NZ
 	LD	A,45h			; Write Data, MFM

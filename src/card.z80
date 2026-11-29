@@ -361,7 +361,27 @@ MOUNTFS:
 	LD	A,(SECBUF+1FEh)
 	CP	55h
 	JP	NZ,NOTFAT
-	LD	HL,SECBUF+1C6h		; the first partition's start
+	LD	HL,SECBUF+1BEh+4	; the first FAT partition's start (a card may be shared: Garry Lancaster's
+	LD	B,4			; +3e scheme puts its own, type 7Fh, first, as on the PYNQ's card)
+MF0:	LD	A,(HL)
+	CP	01h
+	JR	Z,MF1
+	CP	04h
+	JR	Z,MF1
+	CP	06h
+	JR	Z,MF1
+	CP	0Bh
+	JR	Z,MF1
+	CP	0Ch
+	JR	Z,MF1
+	CP	0Eh
+	JR	Z,MF1
+	LD	DE,16
+	ADD	HL,DE
+	DJNZ	MF0
+	JP	NOTFAT
+MF1:	LD	DE,4			; type to start: +4
+	ADD	HL,DE
 	LD	DE,PART
 	LD	BC,4
 	LDIR

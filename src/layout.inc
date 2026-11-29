@@ -97,3 +97,7 @@ CURSPT	EQU	VARS+44			; 2: the selected drive's records a track
 CURBLK	EQU	VARS+46			; and a block
 XDEST	EQU	VARS+47			; 2
 XLEN	EQU	VARS+49			; 2
+NOFDC	EQU	VARS+51			; no floppy controller (IN 2FFDh read FFh): A: is a RAM disk, if one came
+
+; a +3-ish machine with no floppy (a +2A): the tape booter puts a RAM-disk handler here in page 6 (ramdisk.z80)
+RDORG	EQU	0B800h			; 'R', 'D', then JP INIT (DPB0 made the RAM disk's), JP READ, JP WRITE

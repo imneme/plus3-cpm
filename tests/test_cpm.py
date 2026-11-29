@@ -268,7 +268,7 @@ def p3d(mb=8, files=()):
     return img
 
 
-def card(where, images, fat32=False, size_mb=40, pieces=None):
+def card(where, images, fat32=False, size_mb=40, pieces=None, shared=None):
     """An SD card image at where/card.img: images maps a path on the card ('CPM/C.P3D') to a .p3d's bytes;
     pieces maps one of those paths to the clusters it's to be split at (mkfat put --at), the rest whole."""
     host = Path(where) / 'host'
@@ -280,7 +280,17 @@ def card(where, images, fat32=False, size_mb=40, pieces=None):
         f.write_bytes(data)
     host.mkdir(parents=True, exist_ok=True)
     img = Path(where) / 'card.img'
-    mkfat.build(str(img), str(host), size_mb, 'P3CPM', fat32, STAMP, False)
+    if shared:                                  # Garry Lancaster's shared layout (the PYNQ's card): partition 1
+        mkfat.build(str(img), str(host), size_mb, 'P3CPM', fat32, STAMP, False, part_start=shared)
+        with open(img, 'r+b') as f:             # type 7Fh from LBA 1 for the +3e, partition 2 the FAT
+            mbr = bytearray(f.read(512))
+            fat_entry = mbr[446:462]
+            mbr[446:462] = bytes([0, 0, 0, 0, 0x7F, 0, 0, 0]) + (1).to_bytes(4, 'little') + (shared - 1).to_bytes(4, 'little')
+            mbr[462:478] = fat_entry
+            f.seek(0)
+            f.write(mbr)
+    else:
+        mkfat.build(str(img), str(host), size_mb, 'P3CPM', fat32, STAMP, False)
     for path, n in (pieces or {}).items():
         f = Path(where) / 'loose' / Path(path).name
         f.parent.mkdir(parents=True, exist_ok=True)
@@ -396,6 +406,16 @@ class CardShapes(unittest.TestCase):
     def test_fat32(self):
         zx = boot_with({'CPM/C.P3D': p3d(4, [('HELLO.TXT', HELLO_TXT)]).data}, fat32=True)
         self.assertIn('C: /CPM/C.P3D, 4 MB', cpmrun.screen(zx))
+        self.assertIn(HELLO_TXT.decode().strip(), command(zx, 'type c:hello.txt'))
+
+    def test_a_shared_card(self):
+        """The PYNQ's card: an MBR whose partition 1 is the +3e's (type 7Fh) and partition 2 the FAT."""
+        t = tempfile.TemporaryDirectory()
+        self.addCleanup(t.cleanup)
+        img = card(t.name, {'CPM/C.P3D': p3d(1, [('HELLO.TXT', HELLO_TXT)]).data}, shared=8192)
+        d, _ = build.disk()
+        zx = cpmrun.boot(d.to_edsk(), frames=900, card=str(img))
+        self.assertIn('C: /CPM/C.P3D, 1 MB', cpmrun.screen(zx))
         self.assertIn(HELLO_TXT.decode().strip(), command(zx, 'type c:hello.txt'))
 
     def test_card_kinds_read_and_write(self):
