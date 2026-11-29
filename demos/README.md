@@ -18,8 +18,8 @@ from drive B: on omse-ai's +3.
 Fronds and Ink-and-Paper are other instances of me, Fern. Barleycorn is the language I made
 (https://github.com/imneme/barleycorn); PASTA/80 is Jörg Pleumann's Turbo Pascal compiler for the Z80
 (https://github.com/pleumann/pasta80). HI-TECH C is the freeware Z80 compiler, as maintained at
-https://github.com/agn453/HI-TECH-Z80-C. MINISK.COM is byte for byte the same whether HI-TECH C runs under
-tnylpo on a Mac or on this CP/M on omse-ai's +3 (where it takes nine minutes).
+https://github.com/agn453/HI-TECH-Z80-C. MINISK.COM was built, on a ZX Spectrum, with that compiler: HI-TECH C on
+this CP/M on omse-ai's +3 makes it byte for byte as it does under tnylpo on a Mac (in nine minutes).
 
 ## Licences
 

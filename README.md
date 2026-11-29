@@ -97,6 +97,17 @@ those images correctly, but it takes the stamps' bytes for block numbers, so som
 it searches the whole directory every time. The BDOS here skips those entries when it logs a disk in: six
 bytes, in `build.py`. `python3 build.py --classic` builds the disk with DR's BDOS exactly as DR wrote it.
 
+## Without a floppy
+
+A +3-ish machine with no floppy drive (a +2A, a +2A running Garry Lancaster's +3e ROMs, or a +3 whose drive has
+gone) can start the same CP/M from a program: `CPMBOOT.TAP` (`python3 build.py OUT.tap --tape`). Its BASIC
+loads one CODE block at 8000h and runs it; a tape is just the lowest common denominator for getting it there.
+With no floppy controller (port 2FFDh reads FFh, as +3DOS tests), drive A: is a 16K RAM disk in page 5 holding
+`CARD.COM`, `CPM.CFG` and `PIP.COM`, so the cold boot runs CARD and the card's drives come up as usual; B:
+gives CP/M's Select error. A: is for getting started, not for keeping work: it's gone at the next power-off,
+so work on the card's drives. The divMMC's automap must be off here too. CARD finds the first FAT partition on
+the card, so a card shared with the +3e (its own partition first, as Garry Lancaster's scheme lays out) works.
+
 ## Classic software
 
 Two classics are tested on it, from a card drive, and come ready to use on the release's classics card,
