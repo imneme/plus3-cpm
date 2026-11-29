@@ -549,5 +549,47 @@ class CpmCfgFromBasic(unittest.TestCase):
         self.assertIn(HELLO_TXT.decode().strip(), command(zx, 'type d:hello.txt'))
 
 
+
+@unittest.skipUnless(have_plus3(), "needs omse-ai with its +3 (set OMSE_AI to a checkout of its next branch)")
+class FromTape(unittest.TestCase):
+    """A +2A: no floppy controller at all. CPMBOOT.TAP (build.py --tape) loads from the menu's Loader; A: is the
+    RAM disk it brings (CARD.COM, CPM.CFG, PIP.COM), and CARD puts in the card's drives, here from a card shared
+    with the +3e (its partition, type 7Fh, first)."""
+    @classmethod
+    def setUpClass(cls):
+        cls.tmp = tempfile.TemporaryDirectory()
+        img = card(cls.tmp.name, {'CPM/C.P3D': p3d(1, [('HELLO.TXT', HELLO_TXT)]).data}, shared=8192)
+        cls.zx = zx = cpmrun.Speccy(model='+2a', boot_frames=0)
+        zx.fit_divmmc(None, card=str(img), writable=True, write_protect=False, boot_frames=0)
+        zx.insert_tape(build.tape())
+        zx.run(200)
+        zx.tap('ENTER')                         # the Loader: LOAD "" from tape
+        for _ in range(200):
+            zx.run(25)
+            if cpmrun.screen(zx).rstrip().endswith('A>#'):
+                break
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.tmp.cleanup()
+
+    def test_1_boots_with_the_card(self):
+        s = cpmrun.screen(self.zx)
+        self.assertIn('CP/M 2.2 (58K)', s)
+        self.assertIn('C: /CPM/C.P3D, 1 MB', s)
+
+    def test_2_a_is_the_ram_disk(self):
+        s = command(self.zx, 'dir a:')
+        for name in ('CARD     COM', 'CPM      CFG', 'PIP      COM'):
+            self.assertIn(name, s)
+
+    def test_3_pip_between_the_ram_disk_and_the_card(self):
+        command(self.zx, 'pip a:hi.txt=c:hello.txt')
+        self.assertIn(HELLO_TXT.decode().strip(), command(self.zx, 'type a:hi.txt'))
+        command(self.zx, 'pip c:=a:card.com')
+        self.assertIn('CARD     COM', command(self.zx, 'dir c:'))
+        self.assertIn('B: Select', command(self.zx, 'dir b:', '#', most=200))
+
+
 if __name__ == '__main__':
     unittest.main()

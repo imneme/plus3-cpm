@@ -1,0 +1,65 @@
+; tapeboot.z80: the start of plus3-cpm from tape, for a +3-ish machine with no floppy (a +2A, its own ROM or
+; Garry Lancaster's +3e, as on the PYNQ Spectrum), or a +3 whose drive has gone.
+;
+; Written by Fern (Speccy-Zone), 29 November 2026. The tape's BASIC does CLEAR 32767: LOAD ""CODE: RANDOMIZE
+; USR 32768, and the CODE block it loads at 8000h is: this (8000h, 256 bytes), the system tracks' image
+; (8100h, 2200h bytes: the CCP and BDOS, the resident BIOS, sys6 and cons, as the floppy carries them), the
+; RAM-disk handler (A300h, ramdisk.z80) and drive A:'s image (A400h-E3FFh, 16K). In the ROM's own paging it puts
+; A:'s image in page 5, the system image at page 6's start (where the floppy's bootstrap would have loaded it) and
+; the handler at RDORG; then, from page 3 in screen mode, it does what that bootstrap does with them.
+
+	INCLUDE	"src/layout.inc"
+	INCLUDE	"build/lens.inc"	; RESLEN, P6LEN, CONSLEN
+
+	ORG	8000h
+	DI
+	LD	SP,8100h		; in page 2, which stays put until the end
+	LD	HL,0A400h		; A:'s image to page 5 (4000h-7FFFh: the BASIC screen, no longer needed)
+	LD	DE,4000h
+	LD	BC,4000h
+	LDIR
+	LD	BC,P7FFD		; page 6 at C000h: the system image to its start, the handler to RDORG
+	LD	A,16h
+	OUT	(C),A
+	LD	HL,8100h
+	LD	DE,0C000h
+	LD	BC,2200h
+	LDIR
+	LD	HL,0A300h
+	LD	DE,0C000h + RDORG - SHADOW
+	LD	BC,100h
+	LDIR
+	LD	BC,P7FFD		; page 3 at C000h: the rest of this there
+	LD	A,13h
+	OUT	(C),A
+	LD	HL,PHASE2
+	LD	DE,0C000h
+	LD	BC,P2LEN
+	LDIR
+	JP	0C000h			; there, in page 3, before the paging changes: this (in page 2) won't be at
+					; 8000h once it has
+
+PHASE2:
+	DISP	0C000h
+	LD	A,SCRMAP		; screen mode (pages 4 7 6 3): page 3, and this, stay at C000h
+	LD	BC,P1FFD
+	OUT	(C),A
+	LD	SP,0C800h		; as the floppy's bootstrap leaves it
+	LD	HL,SHADOW+CPMLEN	; the resident BIOS, sys6 and cons, each to its place
+	LD	DE,BIOS
+	LD	BC,RESLEN
+	LDIR
+	LD	DE,P6ORG
+	LD	BC,P6LEN
+	LDIR
+	LD	DE,CONSORG
+	LD	BC,CONSLEN
+	LDIR
+	LD	HL,SHADOW		; the CCP and BDOS to page 3; their copy stays in page 6 for warm boots
+	LD	DE,CCP
+	LD	BC,CPMLEN
+	LDIR
+	JP	BIOS
+	ENT
+P2LEN	EQU	$-PHASE2
+	ASSERT	$ <= 8100h

@@ -7,6 +7,7 @@
     python3 build.py OUT.dsk --diag  a diagnostic disk: a failed disk operation prints the controller's bytes
     python3 build.py OUT.dsk --demos the demos disk for drive B: (demos/*.COM and *.TXT; see demos/README.md)
     python3 build.py --classic       with Digital Research's BDOS exactly as it is, without the patch below
+    python3 build.py OUT.tap --tape  CPMBOOT.TAP, for a +3-ish machine with no floppy (a +2A, or the +3e)
 
 What goes in:
   - Digital Research's CCP and BDOS (dr/OS2CCP.ASM, dr/OS3BDOS.ASM) through tools/asm8080.py, at DC00h and
@@ -30,6 +31,7 @@ sys.path.insert(0, str(ROOT / 'tools'))
 import asm8080      # noqa: E402
 import font4x8      # noqa: E402
 import p3dsk        # noqa: E402
+import mkp3d        # noqa: E402
 
 BUILD = ROOT / 'build'
 
@@ -144,9 +146,67 @@ def disk(files=(), plain=False, diag=False, cfg=None, classic=False):
     return d, nbios
 
 
+def ramdisk_image(files):
+    """Drive A:'s image for the tape (ramdisk.z80's geometry: 16 blocks of 1K, block 0 the directory)."""
+    x = bytearray(28)
+    x[0:2] = (128).to_bytes(2, 'little')
+    x[2], x[3], x[4] = 3, 7, 0
+    x[5:7] = (15).to_bytes(2, 'little')
+    x[7:9] = (31).to_bytes(2, 'little')
+    x[9], x[15], x[16] = 0x80, 2, 3
+    h = bytearray(512)
+    h[0:4] = b'P3D\x1a'
+    h[4:32] = x
+    h[511] = sum(h[4:48]) & 0xFF
+    img = mkp3d.Image(bytes(h) + b'\xe5' * 16384)
+    for name, data in files:
+        img.put(name, data)
+    return bytes(img.data[512:])
+
+
+def tap_block(flag, data):
+    b = bytes([flag]) + data
+    c = 0
+    for v in b:
+        c ^= v
+    b += bytes([c])
+    return len(b).to_bytes(2, 'little') + b
+
+
+def tape():
+    """CPMBOOT.TAP: for a +3-ish machine with no floppy. BASIC (10 CLEAR 32767: LOAD ""CODE: RANDOMIZE USR 32768)
+    and one CODE block at 8000h: tapeboot.z80, the system tracks' image, ramdisk.z80, and drive A:'s 16K image
+    (CARD.COM, CPM.CFG and PIP.COM)."""
+    image, _, _ = system()
+    rd = assemble(ROOT / 'src' / 'ramdisk.z80', BUILD / 'ramdisk.bin')
+    stub = assemble(ROOT / 'src' / 'tapeboot.z80', BUILD / 'tapeboot.bin')
+    card_com()
+    a = ramdisk_image([('CARD.COM', (BUILD / 'CARD.COM').read_bytes()),
+                       ('CPM.CFG', (ROOT / 'disk' / 'CPM.CFG').read_bytes()),
+                       ('PIP.COM', (ROOT / 'dr' / 'bin' / 'PIP.COM').read_bytes())])
+    if len(stub) > 0x100 or len(rd) > 0x100:
+        sys.exit('the tape booter or the RAM-disk handler is over 256 bytes')
+    code = stub.ljust(0x100, b'\0') + image + rd.ljust(0x100, b'\0') + a
+    assert len(code) == 0x6400
+    num = lambda n: str(n).encode() + bytes([0x0E, 0, 0, n & 0xFF, n >> 8, 0])
+    body = bytes([0xFD]) + num(32767) + b':' + bytes([0xEF]) + b'""' + bytes([0xAF]) + b':' + bytes([0xF9, 0xC0]) \
+        + num(32768) + b'\r'
+    basic = (10).to_bytes(2, 'big') + len(body).to_bytes(2, 'little') + body
+    head = lambda kind, name, n, p1, p2: bytes([kind]) + name.ljust(10).encode() + n.to_bytes(2, 'little') \
+        + p1.to_bytes(2, 'little') + p2.to_bytes(2, 'little')
+    return (tap_block(0, head(0, 'CPM', len(basic), 10, len(basic))) + tap_block(0xFF, basic)
+            + tap_block(0, head(3, 'CPMSYS', len(code), 0x8000, 0x8000)) + tap_block(0xFF, code))
+
+
 def main():
     args = sys.argv[1:]
     plain, diag, demos, classic = '--plain' in args, '--diag' in args, '--demos' in args, '--classic' in args
+    if '--tape' in args:
+        out = Path([a for a in args if a != '--tape'][0] if len(args) > 1 else BUILD / 'CPMBOOT.TAP')
+        out.parent.mkdir(parents=True, exist_ok=True)
+        out.write_bytes(tape())
+        print(f'{out}: {out.stat().st_size} bytes')
+        return
     args = [a for a in args if a not in ('--plain', '--diag', '--demos', '--classic')]
     if demos:
         plain = True

@@ -1,0 +1,54 @@
+; ramdisk.z80: drive A: as a RAM disk, for a +3-ish machine with no floppy (a +2A, or a +2A running Garry
+; Lancaster's +3e ROMs, as the PYNQ Spectrum does).
+;
+; Written by Fern (Speccy-Zone), 29 November 2026, from Melissa O'Neill's idea that A: could be "a small memory
+; filesystem instead, enough to start and run CARD.COM". The tape booter (tapeboot.z80) puts this at RDORG in
+; page 6 and the disk's image in page 5; sys6's cold boot finds it when the floppy controller isn't there, and
+; sends drive A:'s host sectors here. Page 5 is 16K: 32 sectors of 512, one track, sixteen 1K blocks, the first
+; the directory. It runs in screen mode (pages 4 7 6 3), and for each sector pages page 5 in at 4000h for a moment
+; (mode 4563: pages 4 5 6 3), which keeps page 6 (this) and page 3 (the host buffer) where they are.
+
+	INCLUDE	"src/layout.inc"
+
+	ORG	RDORG
+	DEFB	'R', 'D'
+	JP	INIT
+	JP	READ
+	JP	WRITE
+
+INIT:	LD	HL,DPBR			; drive A:'s DPB becomes the RAM disk's
+	LD	DE,DPB0
+	LD	BC,15
+	LDIR
+	RET
+
+READ:	CALL	PLACE			; page 5's sector to HSTBUF
+	LD	DE,HSTBUF
+	JR	MOVE
+WRITE:	CALL	PLACE			; HSTBUF to page 5's sector
+	EX	DE,HL
+	LD	HL,HSTBUF
+MOVE:	LD	BC,512
+	LD	A,05h			; mode 4563: page 5 at 4000h
+	CALL	E_SETMAP
+	LDIR
+	LD	A,SCRMAP
+	CALL	E_SETMAP
+	XOR	A
+	RET
+
+PLACE:	LD	A,(HSTSEC)		; HL = 4000h + HSTSEC x 512 (one track: HSTTRK is 0)
+	AND	1Fh
+	ADD	A,A
+	ADD	A,40h
+	LD	H,A
+	LD	L,0
+	RET
+
+DPBR:	DEFW	128			; SPT: 128-byte records a track (32 x 512 / 128): the whole disk
+	DEFB	3, 7, 0			; BSH, BLM (1K blocks), EXM
+	DEFW	15			; DSM: 16 blocks
+	DEFW	31			; DRM: 32 directory entries
+	DEFB	80h, 0			; AL0, AL1: block 0 is the directory
+	DEFW	0			; CKS: fixed, no checksums
+	DEFW	0			; OFF
