@@ -4,6 +4,9 @@
 ;     SCREEN 80   80 columns: that font in 6-pixel cells on the Timex hi-res screen (512 x 192), for machines
 ;                 that have it (the Spectrum Next, the ZX-Uno; a real +3 doesn't, and shows nonsense: type
 ;                 SCREEN 64 to come back)
+;     SCREEN AMBER, SCREEN GREEN   the console in amber, or green, on black, through ULAplus (the Next and
+;                 the ZX-Uno have it), and SCREEN WHITE back to the Spectrum's own colours; with a width
+;                 too, as SCREEN 80 AMBER, and a word's first letter will do
 ;     SCREEN      says which it is, and these
 ;
 ; Written by Fern (Speccy-Zone), 29 November 2026, at Melissa O'Neill's suggestion of the Timex video mode for
@@ -44,46 +47,80 @@ START:	LD	SP,STACK
 	JR	Z,ST1
 	CP	05h
 	JP	NZ,NOTOURS
-ST1:	LD	HL,0081h		; the number after the command
+ST1:	LD	HL,0081h		; after the command: a width, a colour, or both
 	LD	A,(0080h)
 	LD	B,A
-	LD	E,0
+	LD	E,0			; E: the width
 ST2:	LD	A,B
 	OR	A
 	JR	Z,ST4
 	LD	A,(HL)
+	CP	' '
+	JR	NZ,ST3
 	INC	HL
 	DEC	B
-	CP	' '
-	JR	Z,ST2
+	JR	ST2
+ST3:	CP	'A'			; a word: its first letter is its colour
+	JR	NC,STW
+STD:	LD	A,(HL)			; a number: digits to a space or the end
 	SUB	'0'
 	CP	10
-	JR	NC,USAGE
+	JP	NC,USAGE
 	LD	C,A			; E = E x 10 + the digit, kept under 256
 	LD	A,E
 	CP	26
-	JR	NC,USAGE
+	JP	NC,USAGE
 	ADD	A,A
 	ADD	A,A
 	ADD	A,E
 	ADD	A,A
 	ADD	A,C
-	JR	C,USAGE
+	JP	C,USAGE
 	LD	E,A
+	INC	HL
+	DEC	B
+	JR	Z,ST4
+	LD	A,(HL)
+	CP	' '
+	JR	NZ,STD
 	JR	ST2
-ST4:	LD	A,E
+STW:	LD	C,1			; 1 WHITE, 2 AMBER, 3 GREEN
+	CP	'W'
+	JR	Z,STW1
+	INC	C
+	CP	'A'
+	JR	Z,STW1
+	INC	C
+	CP	'G'
+	JP	NZ,USAGE
+STW1:	LD	A,C
+	LD	(PALSEL),A
+STW2:	INC	HL			; the rest of the word
+	DEC	B
+	JR	Z,ST4
+	LD	A,(HL)
+	CP	' '
+	JR	NZ,STW2
+	JR	ST2
+ST4:	LD	A,(PALSEL)		; nothing asked for: say how
+	OR	E
+	JP	Z,USAGE
+	LD	A,E
 	OR	A
-	JR	Z,USAGE
-	LD	HL,KINDS		; the width asked for
+	JR	Z,ST7
+	LD	HL,KINDS		; the width asked for, checked before anything changes
 	LD	BC,KINDLEN
 ST5:	LD	A,(HL)
 	OR	A
-	JR	Z,USAGE
+	JP	Z,USAGE
 	CP	E
 	JR	Z,ST6
 	ADD	HL,BC
 	JR	ST5
+ST7:	CALL	SETPAL			; colours alone
+	RST	0
 ST6:	PUSH	HL
+	CALL	SETPAL
 	LD	HL,WORK0		; the work, and the consoles, to C000h
 	LD	DE,0C000h
 	LD	BC,WORKLEN
@@ -123,11 +160,63 @@ NOTOURS:
 SAY:	LD	C,9
 	JP	CALLB
 
+; ULAplus colours, written straight from here (no paging needed): the consoles' black ink and white paper are
+; palette entries 0 and 15 on the usual screen (attribute 38h: group 0) and 24 and 31 in hi-res (the second
+; group's paper half), and the border uses the paper's
+SETPAL:	LD	A,(PALSEL)		; 0: leave the palette as it is
+	OR	A
+	RET	Z
+	DEC	A
+	JR	Z,PALOFF		; 1: WHITE, the palette off: the Spectrum's own colours again
+	DEC	A			; 2 on: an entry in PALS
+	ADD	A,A
+	LD	E,A
+	LD	D,0
+	LD	HL,PALS
+	ADD	HL,DE
+	LD	E,(HL)			; E = ink, D = paper
+	INC	HL
+	LD	D,(HL)
+	LD	A,0			; entries 0 and 24: the ink; 15 and 31: the paper
+	CALL	PALENT
+	LD	A,24
+	CALL	PALENT
+	LD	E,D
+	LD	A,15
+	CALL	PALENT
+	LD	A,31
+	CALL	PALENT
+	LD	A,1
+	JR	PALMODE
+PALOFF:	XOR	A
+PALMODE:
+	PUSH	AF
+	LD	BC,0BF3Bh		; the mode group, and b0: on or off
+	LD	A,40h
+	OUT	(C),A
+	LD	B,0FFh
+	POP	AF
+	OUT	(C),A
+	RET
+PALENT:	LD	BC,0BF3Bh		; entry A = E
+	OUT	(C),A
+	LD	B,0FFh
+	OUT	(C),E
+	RET
+
+; what AMBER and GREEN set (GGGRRRBB: the ink, then the paper)
+PALSEL:	DEFB	0			; the colour asked for: 0 none, 1 WHITE, 2 AMBER, 3 GREEN
+PALS:	DEFB	0BCh, 00h		; AMBER: G 5, R 7 on black
+	DEFB	0E4h, 00h		; GREEN: G 7, R 1 on black
+
 XBV:	JP	0			; plus3-cpm's XBIOS, once found
 
-MUSE:	DEFB	'SCREEN 64: 64 columns, the system''s own', 13, 10
+MUSE:	DEFB	'SCREEN 64: 64 columns, the system''s own', 13, 10	; (each line fits 51 columns)
 	DEFB	'SCREEN 51: 51 columns, a wider font', 13, 10
-	DEFB	'SCREEN 80: 80 columns, on a Timex hi-res screen (a Next, a ZX-Uno; not a +3''s)', 13, 10, '$'
+	DEFB	'SCREEN 80: 80 columns, on Timex hi-res', 13, 10
+	DEFB	'           (a Next or a ZX-Uno; not a +3)', 13, 10
+	DEFB	'SCREEN AMBER, GREEN: colours, with ULAplus', 13, 10
+	DEFB	'SCREEN WHITE: the usual colours', 13, 10, '$'
 MNOW0:	DEFB	'Now '
 MNOW:	DEFB	'64.', 13, 10, '$'
 MNOT:	DEFB	'SCREEN needs plus3-cpm''s BIOS, from the same release.', 13, 10, '$'

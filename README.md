@@ -55,6 +55,12 @@ The screen starts at 64 columns by 24 lines, in Tom Thumb. `SCREEN` changes it:
 | `SCREEN 64` | 64 columns in Tom Thumb, as it starts |
 | `SCREEN 51` | 51 columns in a 5-pixel font, easier to read, on any +3 |
 | `SCREEN 80` | 80 columns in the same font, on the Timex hi-res screen (512 pixels across) |
+| `SCREEN AMBER`, `SCREEN GREEN` | the text in amber, or green, on black, like a terminal's phosphor |
+| `SCREEN WHITE` | the Spectrum's own colours again |
+
+A width and a colour go together too, as `SCREEN 80 GREEN`, and a colour's first letter will do. The colours
+come from ULAplus, the 64-colour palette the Spectrum Next and the ZX-Uno have (and omse-ai, with its ULAplus
+option on). On a machine without it they do nothing.
 
 `SCREEN 80` needs the Timex video modes, which the Spectrum Next and the ZX-Uno have (and omse-ai, with its
 Timex option on). A real +3 doesn't, and shows nonsense: type `SCREEN 64` to come back, even though you can't

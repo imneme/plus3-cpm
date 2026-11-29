@@ -575,12 +575,18 @@ class CpmCfgFromBasic(unittest.TestCase):
 @unittest.skipUnless(have_plus3(), "needs omse-ai with its +3 (set OMSE_AI to a checkout of its next branch)")
 class Screens(unittest.TestCase):
     """SCREEN.COM on a +3: 51 columns in OpenCPM+3's 5-pixel font on the usual screen, 80 on the Timex hi-res
-    screen (omse-ai's Timex modes on: a +3 never had them, a Next does), and back to the system's 64."""
+    screen (omse-ai's Timex modes on: a +3 never had them, a Next does), back to the system's 64, and colours
+    through ULAplus (on too)."""
     @classmethod
     def setUpClass(cls):
         d, _ = build.disk()
         cls.zx = cpmrun.boot(d.to_edsk())
         cls.zx.timex()
+        cls.zx.ulaplus()
+
+    def palette(self):
+        p = self.zx.ulaplus_palette(frame=False)
+        return self.zx.ulaplus_state[0], p[0], p[15], p[24], p[31]
 
     def test_1_fifty_one_columns(self):
         zx = self.zx
@@ -632,8 +638,34 @@ class Screens(unittest.TestCase):
     def test_4_it_says_how(self):
         s = command(self.zx, 'screen')
         self.assertIn('SCREEN 80: 80 columns', s)
+        self.assertIn('SCREEN AMBER, GREEN', s)
+        said = s.splitlines()[s.splitlines().index('A>screen') + 1:]
+        self.assertTrue(all(len(r) <= 51 for r in said), s)           # fits SCREEN 51
         self.assertIn('Now 64.', s)
         self.assertIn('SCREEN 51: 51 columns', command(self.zx, 'screen 72'))
+        self.assertIn('SCREEN 51: 51 columns', command(self.zx, 'screen 80 blue'))
+        self.assertEqual(cpmrun.columns(self.zx), 64)            # nothing changed by either
+
+    def test_5_colours_through_ulaplus(self):
+        zx = self.zx
+        self.assertEqual(self.palette()[0], False)
+        s = command(zx, 'screen amber')
+        self.assertEqual(self.palette(), (True, 0xBC, 0x00, 0xBC, 0x00))   # the ink's entries, the paper's
+        self.assertEqual(cpmrun.columns(zx), 64)                  # (colours alone: the screen as it was)
+        zx.run(2)
+        data, w, _ = zx.indices(border=False)
+        self.assertEqual(data[0], 16 + 15)                        # paper: group 0's 8 + 7
+        self.assertIn(16 + 0, data)                               # and ink, somewhere in the text
+        command(zx, 'screen 80 g')
+        self.assertEqual(cpmrun.columns(zx), 80)
+        self.assertEqual(self.palette(), (True, 0xE4, 0x00, 0xE4, 0x00))
+        zx.run(2)
+        data, w, _ = zx.indices(border=False, wide=True)
+        self.assertEqual(data[0], 16 + 31)                        # hi-res's paper: group 1's paper half
+        self.assertIn(16 + 24, data)
+        command(zx, 'screen white 64')
+        self.assertEqual(self.palette()[0], False)
+        self.assertEqual(cpmrun.columns(zx), 64)
 
 
 class FromTape(unittest.TestCase):
