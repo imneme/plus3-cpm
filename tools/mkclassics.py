@@ -3,7 +3,8 @@
 
 C: (/CPM/C.P3D, 8 MB) holds HI-TECH C V3.09 (C.COM and its passes, headers and libraries) and R.T. Russell's
 BBC BASIC (Z80) with its own test programs, each beside its licence (HITECH.TXT, BBCBASIC.TXT), a README.TXT, and
-two C programs to start with (HELLO.C, and SIEVE.C, BYTE's Sieve). D: (/CPM/D.P3D, 1 MB) is empty, for work.
+two C programs to start with (HELLO.C, and SIEVE.C, BYTE's Sieve), and plus3-cpm's SCREEN.COM, for a machine
+with no floppy, whose A: has no room for it. D: (/CPM/D.P3D, 1 MB) is empty, for work.
 The zip has the card twice: plus3-cpm-classics.img (raw) and plus3-cpm-classics.hdf (for Fuse and Retro Virtual
 Machine). The software is fetched from where it lives, pinned by commit and SHA-256 (tests/classics.py); none
 of it is kept in this repository.
@@ -17,6 +18,8 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / 'tools'))
 sys.path.insert(0, str(ROOT / 'tests'))
+sys.path.insert(0, str(ROOT))
+import build        # noqa: E402
 import classics     # noqa: E402
 import mkfat        # noqa: E402
 import mkp3d        # noqa: E402
@@ -43,6 +46,10 @@ Their terms are beside them, in HITECH.TXT and BBCBASIC.TXT. HI-TECH C's
 copyright remains with HI-TECH Software; BBC BASIC (Z80) is (c) Richard T.
 Russell, under the zlib licence. Neither is part of plus3-cpm; they are here so
 that a +3 has them to hand.
+
+SCREEN.COM is plus3-cpm's (it's on the system disk too): SCREEN 51 for 51
+columns in a wider font, and on a machine with the Timex modes and ULAplus,
+SCREEN 80 for 80 columns and SCREEN AMBER or GREEN for colours.
 
 D: is empty, for your own work.
 """
@@ -71,6 +78,7 @@ def main():
         c.put(name, data)
     for f in sorted((ROOT / 'tests' / 'c').glob('*.C')):
         c.put(f.name, f.read_bytes())
+    c.put('SCREEN.COM', build.screen_com())
     with tempfile.TemporaryDirectory() as t:
         host = Path(t) / 'host' / 'CPM'
         host.mkdir(parents=True)
