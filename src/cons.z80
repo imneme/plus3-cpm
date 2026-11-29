@@ -1,11 +1,20 @@
-; cons.z80: the console and keyboard of plus3-cpm, in RAM page 7 beside the screen.
+; cons.z80: the console and keyboard of plus3-cpm, at 5B00h beside the screen.
 ;
-; Written by Fern (Speccy-Zone), 28 November 2026. Page 7 holds the screen the ULA shows (4000h-5AFFh as seen
-; in screen mode, pages 4 7 6 3); this module lives just past it, at 5B00h, so it runs in screen mode and
-; draws without paging. The BIOS (bios.z80) carries its image in the system tracks and copies it here at cold
-; boot; then it calls these entries through SCRCALL, which pages screen mode in on the BIOS's own stack.
-; Everything the module needs is here: the font, the keymap, and its own variables.
+; Written by Fern (Speccy-Zone), 28 November 2026. The screen's page is at 4000h in screen mode (page 7 at
+; first: pages 4 7 6 3); this module lives just past the screen, at 5B00h, so it runs in screen mode and draws
+; without paging. The BIOS (bios.z80) carries its image in the system tracks and copies it here at cold boot;
+; then it calls these entries through SCRCALL, which pages screen mode in on the BIOS's own stack. Everything
+; the module needs is here: the font, the keymap, and its own variables.
+;
+; build/cons.inc (from build.py) says which console this is (29 November):
+;   64 columns  PITCH 4: Tom Thumb, two cells a byte, on page 7's screen: the system's own
+;   51 columns  PITCH 5: OpenCPM+3's 5-pixel font, on page 7's screen: SCREEN.COM puts it in
+;   80 columns  PITCH 6, HIRES: the same font in 6-pixel cells on the Timex hi-res screen (512 x 192: each
+;               cell's 16 pixels the byte at 4000h's 8, then 6000h's), which the Next's ULA shows only from
+;               page 5, so SCREEN.COM puts this one in page 5, with its font at 5800h (where the attributes
+;               would be: hi-res has none), and makes page 5 the screen's page
 
+	INCLUDE	"build/cons.inc"	; COLS, PITCH, XORG (column 0's pixel), HIRES, FONTAT (0: here)
 	ORG	5B00h
 	JP	PUTCH			; 5B00h: C = a character for the screen
 	JP	CURON			; 5B03h: the cursor shown, if it isn't already
@@ -17,7 +26,7 @@
 IDLEPOLLS EQU	50			; KSTATs with nothing typed and nothing printed between them: then the
 					; cursor shows, for programs that poll the keyboard instead of waiting
 
-; -- the console: 64 x 24 on page 7's screen ---------------------------------------
+; -- the console: COLS x 24 ---------------------------------------------------------------
 ; Control codes: CR, LF, BS; the ADM-3A's (and Kaypro's) ^K up, ^L right, ^^ home, ^Z clear, ESC = row
 ; col (each + 32); the Kaypro's ^X clear to end of line, ^W to end of screen; and the VT52's ESC A B C D
 ; (up down right left), ESC H home, ESC J and ESC K (clear to end of screen, of line), ESC Y row col.
@@ -55,7 +64,7 @@ PUTCH:	XOR	A			; output: not idle, and the cursor out of the way first
 PUTPR:
 	LD	B,A
 	LD	A,(CURX)		; at the edge from the last one: the line wraps now (not before, so a
-	CP	64			; line of exactly 64 followed by CR LF doesn't leave a blank line)
+	CP	COLS			; line of exactly COLS followed by CR LF doesn't leave a blank line)
 	JR	C,PUT1
 	XOR	A
 	LD	(CURX),A
@@ -138,9 +147,9 @@ ESC3:	CP	3			; (4: the colour's byte, ignored)
 	RET	NZ
 	LD	A,C			; the column
 	SUB	32
-	CP	64
+	CP	COLS
 	JR	C,ESC3A
-	LD	A,63
+	LD	A,COLS-1
 ESC3A:	LD	(CURX),A
 	RET
 DOUP:	LD	A,(CURY)
@@ -157,7 +166,7 @@ DODOWN:	LD	A,(CURY)
 	RET
 DORIGHT:
 	LD	A,(CURX)
-	CP	63
+	CP	COLS-1
 	RET	NC
 	INC	A
 	LD	(CURX),A
@@ -170,7 +179,7 @@ DOCLEOL:
 	LD	A,(CURX)		; spaces to the end of the line, the cursor where it was
 	PUSH	AF
 CEOL1:	LD	A,(CURX)
-	CP	64
+	CP	COLS
 	JR	NC,CEOL2
 	LD	A,' '
 	CALL	DRAWCH
@@ -204,13 +213,14 @@ ROWADR:	LD	L,A
 	LD	L,A
 	RET
 
+	IF	PITCH = 4
 ; HL = the cell's first byte, C = its nibble mask (F0h for an even column, 0Fh for an odd one)
 CELL:	LD	A,(CURY)
 	CALL	ROWADR
 	LD	A,(CURX)
-	CP	64
+	CP	COLS
 	JR	C,CELL0
-	LD	A,63
+	LD	A,COLS-1
 CELL0:
 	LD	C,0F0h
 	SRL	A
@@ -270,6 +280,143 @@ CUR1:	LD	A,(HL)
 	DJNZ	CUR1
 	RET
 
+	ELSE
+; PITCH 5 or 6: a glyph's row is a byte, left-aligned, and a cell may straddle two bytes. HL = the cell's
+; first byte (pixel line 0), CA1 the byte after it across the line, CSH the cell's pixel x mod 8, and CMH and
+; CML the two bytes' masks: the cell's bits clear, the rest set (CML FFh when the cell is all in one byte)
+CELL:	LD	A,(CURX)
+	CP	COLS
+	JR	C,CELL0
+	LD	A,COLS-1
+CELL0:	LD	L,A
+	LD	H,0
+	LD	D,H
+	LD	E,L
+	LD	B,PITCH-1
+CELL1:	ADD	HL,DE
+	DJNZ	CELL1
+	LD	DE,XORG
+	ADD	HL,DE			; the cell's pixel x
+	LD	A,L
+	AND	7
+	LD	(CSH),A
+	LD	B,A
+	LD	D,(0FF00h >> PITCH) & 0FFh
+	LD	E,0
+	INC	B
+	JR	CELL3
+CELL2:	SRL	D
+	RR	E
+CELL3:	DJNZ	CELL2
+	LD	A,D
+	CPL
+	LD	(CMH),A
+	LD	A,E
+	CPL
+	LD	(CML),A
+	SRL	H			; the byte across the line: x / 8
+	RR	L
+	SRL	L
+	SRL	L
+	LD	C,L
+	LD	A,(CURY)
+	CALL	ROWADR
+	IF	HIRES
+	LD	A,C			; the cell, and which file: an even byte the first (4000h), an odd one the
+	SRL	A			; second (6000h)
+	OR	L
+	LD	L,A
+	LD	D,H
+	LD	E,L
+	BIT	0,C
+	JR	NZ,CELLO
+	SET	5,D			; even: the next byte is the second file's, in the same cell
+	LD	(CA1),DE
+	RET
+CELLO:	SET	5,H			; odd: this one's in the second file, the next the first's, a cell on
+	INC	E
+	LD	(CA1),DE
+	RET
+	ELSE
+	LD	A,L
+	OR	C
+	LD	L,A
+	LD	D,H
+	LD	E,L
+	INC	E
+	LD	(CA1),DE
+	RET
+	ENDIF
+
+; draw character A at the cursor: each row shifted into place across the cell's byte or two
+DRAWCH:	SUB	32
+	LD	L,A
+	LD	H,0
+	ADD	HL,HL
+	ADD	HL,HL
+	ADD	HL,HL
+	LD	DE,FONT
+	ADD	HL,DE
+	PUSH	HL
+	CALL	CELL
+	POP	DE
+	LD	B,8
+DRW1:	PUSH	BC
+	LD	A,(DE)
+	LD	C,A			; C, B: the row, shifted right by CSH
+	LD	B,0
+	LD	A,(CSH)
+	OR	A
+	JR	Z,DRW3
+DRW2:	SRL	C
+	RR	B
+	DEC	A
+	JR	NZ,DRW2
+DRW3:	LD	A,(CMH)
+	AND	(HL)
+	OR	C
+	LD	(HL),A
+	INC	H
+	LD	A,(CML)
+	INC	A
+	JR	Z,DRW4			; all in the one byte
+	DEC	A
+	PUSH	HL
+	LD	HL,(CA1)
+	AND	(HL)
+	OR	B
+	LD	(HL),A
+	INC	H
+	LD	(CA1),HL
+	POP	HL
+DRW4:	INC	DE
+	POP	BC
+	DJNZ	DRW1
+	RET
+
+; the cursor: the cell inverted (and inverted back)
+CURSOR:	CALL	CELL
+	LD	B,8
+CUR1:	LD	A,(CMH)
+	CPL
+	XOR	(HL)
+	LD	(HL),A
+	INC	H
+	LD	A,(CML)
+	CPL
+	OR	A
+	JR	Z,CUR2
+	PUSH	HL
+	LD	HL,(CA1)
+	XOR	(HL)
+	LD	(HL),A
+	INC	H
+	LD	(CA1),HL
+	POP	HL
+CUR2:	DJNZ	CUR1
+	RET
+	ENDIF
+
 SCROLL:	XOR	A			; rows 1-23 up one, row 23 cleared
 SCR1:	PUSH	AF
 	CALL	ROWADR
@@ -284,6 +431,16 @@ SCR2:	PUSH	BC
 	PUSH	HL
 	LD	BC,32
 	LDIR
+	IF	HIRES
+	POP	HL			; and the second file's line
+	POP	DE
+	PUSH	DE
+	PUSH	HL
+	SET	5,H
+	SET	5,D
+	LD	BC,32
+	LDIR
+	ENDIF
 	POP	HL
 	POP	DE
 	POP	BC
@@ -305,6 +462,17 @@ SCR3:	PUSH	BC
 	INC	DE
 	LD	BC,31
 	LDIR
+	IF	HIRES
+	POP	HL
+	PUSH	HL
+	SET	5,H
+	LD	(HL),0
+	LD	D,H
+	LD	E,L
+	INC	DE
+	LD	BC,31
+	LDIR
+	ENDIF
 	POP	HL
 	POP	BC
 	INC	H
@@ -316,11 +484,19 @@ CLRSCR:	LD	HL,4000h
 	LD	BC,17FFh
 	LD	(HL),0
 	LDIR
+	IF	HIRES
+	LD	HL,6000h		; the second file (the ink and paper are port FFh's: SCREEN.COM's)
+	LD	DE,6001h
+	LD	BC,17FFh
+	LD	(HL),0
+	LDIR
+	ELSE
 	LD	HL,5800h		; paper white, ink black
 	LD	DE,5801h
 	LD	BC,2FFh
 	LD	(HL),38h
 	LDIR
+	ENDIF
 	XOR	A
 	LD	(CURX),A
 	LD	(CURY),A
@@ -535,7 +711,15 @@ KSYM:	DEFB	0, ':', '`', '?', '/'
 	DEFB	' ', 0, '.', ',', '*'
 
 ; -- the font -------------------------------------------------------------------
+	IF	PITCH = 4
 	INCLUDE	"build/font.inc"
+	ELSE
+	IF	FONTAT
+FONT	EQU	FONTAT			; put there by SCREEN.COM
+	ELSE
+	INCLUDE	"build/font5.inc"
+	ENDIF
+	ENDIF
 
 ; -- variables --------------------------------------------------------------------
 ESCST:	DEFB	0			; escape sequence: 0 none, 1 after ESC, 2 the row next, 3 the column, 4 a colour
@@ -548,4 +732,10 @@ KLASTS:	DEFB	0
 CAPSLK:	DEFB	0
 CURVIS:	DEFB	0			; the cursor drawn?
 POLLS:	DEFB	0			; KSTATs since the last output or key
+	IF	PITCH != 4
+CSH:	DEFB	0			; CELL's: the shift, the masks, the second byte
+CMH:	DEFB	0
+CML:	DEFB	0
+CA1:	DEFW	0
+	ENDIF
 CONSEND:

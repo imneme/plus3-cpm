@@ -39,6 +39,7 @@ BOOT6:	LD	HL,DATA			; the data zeroed, then what isn't zero
 	LD	(MOTOR),A
 	LD	A,SCRMAP
 	LD	(CURMAP),A
+	LD	(SCRMODE),A
 	LD	A,0FFh			; the heads' tracks unknown: the first seek recalibrates
 	LD	(CURTRK),A
 	LD	(CURTRK1),A

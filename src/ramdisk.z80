@@ -6,7 +6,9 @@
 ; page 6 and the disk's image in page 5; sys6's cold boot finds it when the floppy controller isn't there, and
 ; sends drive A:'s host sectors here. Page 5 is 16K: 32 sectors of 512, one track, sixteen 1K blocks, the first
 ; the directory. It runs in screen mode (pages 4 7 6 3), and for each sector pages page 5 in at 4000h for a moment
-; (mode 4563: pages 4 5 6 3), which keeps page 6 (this) and page 3 (the host buffer) where they are.
+; (mode 4563: pages 4 5 6 3), which keeps page 6 (this) and page 3 (the host buffer) where they are. Once SCREEN 80
+; has made page 5 the screen's, it moves the disk to page 7, and the two modes swap: the disk is always in the
+; screen's other page, 1FFD's 02h bit flipped.
 
 	INCLUDE	"src/layout.inc"
 
@@ -29,10 +31,11 @@ WRITE:	CALL	PLACE			; HSTBUF to page 5's sector
 	EX	DE,HL
 	LD	HL,HSTBUF
 MOVE:	LD	BC,512
-	LD	A,05h			; mode 4563: page 5 at 4000h
+	LD	A,(SCRMODE)		; the disk's page at 4000h: 4563 (or 4763, with the screen in page 5)
+	XOR	2
 	CALL	E_SETMAP
 	LDIR
-	LD	A,SCRMAP
+	LD	A,(SCRMODE)
 	CALL	E_SETMAP
 	XOR	A
 	RET

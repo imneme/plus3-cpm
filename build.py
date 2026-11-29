@@ -31,6 +31,7 @@ ROOT = Path(__file__).resolve().parent
 sys.path.insert(0, str(ROOT / 'tools'))
 import asm8080      # noqa: E402
 import font4x8      # noqa: E402
+import font5        # noqa: E402
 import p3dsk        # noqa: E402
 import mkp3d        # noqa: E402
 
@@ -92,7 +93,7 @@ def system(diag=False, classic=False):
         for c in range(32, 128):
             r = g[c]
             f.write('\tDEFB\t' + ','.join(f'0{r[k] << 4 | r[k + 1]:02X}h' for k in range(0, 8, 2)) + '\n')
-    cons = assemble(ROOT / 'src' / 'cons.z80', BUILD / 'cons.bin')
+    cons = console(64)
     sys6 = assemble(ROOT / 'src' / 'sys6.z80', BUILD / 'sys6.bin')
     bios = assemble(ROOT / 'src' / 'bios.z80', BUILD / 'bios.bin', BUILD / 'bios.sym')
     (BUILD / 'lens.inc').write_text(f'RESLEN\tEQU\t{len(bios)}\nP6LEN\tEQU\t{len(sys6)}\nCONSLEN\tEQU\t{len(cons)}\n')
@@ -123,6 +124,39 @@ def system(diag=False, classic=False):
     return bytes(image), boot, len(bios)
 
 
+# the consoles cons.z80 makes: columns, the cell's pixels, column 0's pixel, the Timex hi-res screen, its font's
+# place (0: in the module)
+CONSOLES = {64: (4, 0, 0, 0), 51: (5, 0, 0, 0), 80: (6, 16, 1, 0x5800)}
+
+
+def console(cols):
+    """cons.z80 as the console with this many columns (64 the system's own; 51 and 80 SCREEN.COM's)."""
+    pitch, xorg, hires, fontat = CONSOLES[cols]
+    (BUILD / 'cons.inc').write_text(f'COLS\tEQU\t{cols}\nPITCH\tEQU\t{pitch}\nXORG\tEQU\t{xorg}\n'
+                                    f'HIRES\tEQU\t{hires}\nFONTAT\tEQU\t{fontat}\n')
+    g = font5.glyphs((ROOT / 'font' / 'opencpm5.txt').read_text())
+    (BUILD / 'font5.bin').write_bytes(g)
+    with open(BUILD / 'font5.inc', 'w') as f:
+        f.write("; OpenCPM+3's 5-pixel font (MIT; font/LICENSE.md), from font/opencpm5.txt: a row a byte\nFONT:\n")
+        for c in range(96):
+            f.write('\tDEFB\t' + ','.join(f'0{b:02X}h' for b in g[8 * c:8 * c + 8]) + '\n')
+    out = BUILD / ('cons.bin' if cols == 64 else f'cons{cols}.bin')
+    b = assemble(ROOT / 'src' / 'cons.z80', out)
+    top = 0x6000 if hires else 0x8000           # page 5's free space past the font ends where the second file starts
+    if CONSORG + len(b) > top:
+        sys.exit(f'the {cols}-column console is {CONSORG + len(b) - top} bytes too big')
+    return b
+
+
+def screen_com():
+    """SCREEN.COM, carrying the 64-, 51- and 80-column consoles (src/screen.z80)."""
+    BUILD.mkdir(exist_ok=True)
+    console(51)
+    console(80)
+    console(64)                                 # cons.bin: the system's own, as the disk carries it
+    return assemble(ROOT / 'src' / 'screen.z80', BUILD / 'SCREEN.COM')
+
+
 def card_com():
     """CARD.COM, carrying the card driver (src/drv.z80) it puts in page 4."""
     BUILD.mkdir(exist_ok=True)
@@ -141,6 +175,8 @@ def disk(files=(), plain=False, diag=False, cfg=None, classic=False):
     if not plain:
         card_com()
         extra.append(BUILD / 'CARD.COM')
+        screen_com()
+        extra.append(BUILD / 'SCREEN.COM')
         d.put('CPM.CFG', cfg if cfg is not None else (ROOT / 'disk' / 'CPM.CFG').read_bytes(), header=False)
     for f in extra + [Path(f) for f in files]:
         d.put(f.name.upper(), f.read_bytes(), header=False)

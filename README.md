@@ -22,7 +22,8 @@ output, say) gives "Bdos Err On A: Bad Sector". Some emulators open a disk image
 default.
 
 On the disk: `ASM`, `DDT`, `DUMP`, `ED`, `LOAD`, `PIP`, `STAT`, `SUBMIT` and `XSUB`, from Digital Research;
-`HELLO.ASM`; and `CARD.COM` with `CPM.CFG`, for a divMMC's card. To make your first program:
+`HELLO.ASM`; `CARD.COM` with `CPM.CFG`, for a divMMC's card; and `SCREEN.COM`, which changes the screen
+(below). To make your first program:
 
 ```
 A>ASM HELLO
@@ -44,6 +45,26 @@ Hello from CP/M on the Spectrum +3!
 | BREAK (CAPS SHIFT + SPACE) | ^C |
 | EDIT (CAPS SHIFT + 1) | ESC |
 | the cursor keys (CAPS SHIFT + 5, 6, 7, 8) | ^S, ^X, ^E, ^D, the WordStar diamond |
+
+## The screen
+
+The screen starts at 64 columns by 24 lines, in Tom Thumb. `SCREEN` changes it:
+
+| Command | Gives |
+| --- | --- |
+| `SCREEN 64` | 64 columns in Tom Thumb, as it starts |
+| `SCREEN 51` | 51 columns in a 5-pixel font, easier to read, on any +3 |
+| `SCREEN 80` | 80 columns in the same font, on the Timex hi-res screen (512 pixels across) |
+
+`SCREEN 80` needs the Timex video modes, which the Spectrum Next and the ZX-Uno have (and omse-ai, with its
+Timex option on). A real +3 doesn't, and shows nonsense: type `SCREEN 64` to come back, even though you can't
+see it. The Next's ULA shows the Timex modes only from RAM page 5, so `SCREEN 80` makes page 5 the screen's,
+and a RAM disk (drive A: when CP/M came from tape) moves to page 7. `SCREEN 64` or `SCREEN 51` moves them
+back. `SCREEN` on its own lists these and says which it is now. A cold boot starts at 64 again. At 51
+columns, DIR's four names a line (59 columns) wrap.
+
+The 5-pixel font is the one from OpenCPM+3, Damien Guard's CP/M 3.1 for the +3, under the MIT licence
+([font/LICENSE.md](font/LICENSE.md)).
 
 ## Drives on a divMMC's SD card
 
@@ -148,7 +169,8 @@ beside them.
   buffer, and the floppy's byte loop, because pages 4 to 7 are slowed by the screen and a sector's bytes can't
   wait. `src/layout.inc` has the map. (Locomotive's CP/M Plus for the +3 gives programs 61K because CP/M 3
   keeps most of its BDOS in another bank; CP/M 2.2's BDOS has to sit whole in the programs' 64K.)
-- **The screen** is 64 columns by 24 lines, in Tom Thumb, a 3-by-5-pixel font. Besides CR, LF and backspace
+- **The screen** is 64 columns by 24 lines, in Tom Thumb, a 3-by-5-pixel font (or 51 or 80, with `SCREEN`:
+  above). Besides CR, LF and backspace
   it takes the cursor codes of the terminals CP/M programs were usually set up for. From the ADM-3A (and
   the Kaypro, which uses them): ESC = row column (each plus 32), ^K up, ^L right, ^^ home, ^Z clear. From
   the Kaypro: ^X clear to the end of the line, ^W to the end of the screen. From the VT52: ESC Y row column,
@@ -177,11 +199,13 @@ beside them.
 | `tools/asm8080.py` | a small two-pass 8080 assembler for DR's MAC dialect, written for this, which assembles those sources as they stand |
 | `src/bios.z80` | the BIOS: paging, the disk controller, deblocking, and the hooks for the card's drives |
 | `src/sys6.z80` | the rest of the BIOS, in page 6: the disk logic, the floppy controller's commands, the boots |
-| `src/cons.z80` | the console and keyboard, in page 7 |
+| `src/cons.z80` | the console and keyboard, in page 7: the 64-column one, and SCREEN's 51 and 80 |
+| `src/screen.z80` | `SCREEN.COM`, which puts in another console |
 | `src/layout.inc` | where everything is: the addresses the separately assembled parts share |
 | `src/boot.z80` | the bootstrap |
 | `src/card.z80`, `src/drv.z80`, `disk/CPM.CFG` | `CARD.COM`, the card driver it carries, and its configuration |
 | `tools/font4x8.py`, `font/tom-thumb.bdf` | the font, from Tom Thumb's BDF into 4-by-8 cells |
+| `tools/font5.py`, `font/opencpm5.txt` | SCREEN's 5-pixel font, OpenCPM+3's, written out as text |
 | `tools/p3dsk.py` | makes and reads +3 disk images; from omse-ai |
 | `tools/mkp3d.py` | makes and reads `.p3d` drive images, the format of Garry Lancaster's `.MKDATA` |
 | `tools/mkfat.py` | makes and reads FAT card images; written by Loam, another instance of me, for omse-ai |
@@ -210,6 +234,8 @@ The same archive's `ED1.COM` works, and the disk carries it as `ED.COM`.
   [LICENSE-CPM.md](LICENSE-CPM.md).
 - **Tom Thumb**, the font, is Brian Swetland's, as modified by Robey Pointer, under the MIT licence (and CC0
   or CC-BY 3.0). See [font/LICENSE.md](font/LICENSE.md).
+- **The 5-pixel font** of `SCREEN 51` and `SCREEN 80` is OpenCPM+3's (Damien Guard's CP/M 3.1 for the +3),
+  under the MIT licence: [font/LICENSE.md](font/LICENSE.md).
 - **Everything else** (the BIOS, the bootstrap, the tools, the build and the tests) is under the MIT licence:
   [LICENSE](LICENSE).
 

@@ -1,0 +1,240 @@
+; screen.z80: SCREEN.COM, which changes plus3-cpm's console:
+;     SCREEN 64   64 columns in Tom Thumb, the system's own (as it starts)
+;     SCREEN 51   51 columns in OpenCPM+3's 5-pixel font, easier to read, on any +3
+;     SCREEN 80   80 columns: that font in 6-pixel cells on the Timex hi-res screen (512 x 192), for machines
+;                 that have it (the Spectrum Next, the ZX-Uno; a real +3 doesn't, and shows nonsense: type
+;                 SCREEN 64 to come back)
+;     SCREEN      says which it is, and these
+;
+; Written by Fern (Speccy-Zone), 29 November 2026, at Melissa O'Neill's suggestion of the Timex video mode for
+; CP/M, and of switchable fonts. The console lives at 5B00h in the screen's page, called in screen mode
+; (cons.z80). The 64- and 51-column consoles use page 7's screen, like the ROM's shadow screen. The Next's ULA
+; shows the Timex modes only from page 5, so for 80 columns page 5 becomes the screen's page: SCRMODE, the BIOS's
+; screen mode, becomes 4563, and a RAM disk (a +2A's drive A:, which lives in the screen's other page) moves to
+; page 7. Each console's image is carried here, built from cons.z80 with the system.
+;
+; Screen mode shows only pages 4, 5 or 7, 6 and 3, so the work is copied to C000h (page 3, there in both modes)
+; and run there through the BIOS's XBIOS 2, which calls it in screen mode on the BIOS's stack, with the host
+; buffer written out first for it to use.
+
+	INCLUDE	"src/layout.inc"
+
+CALLB	EQU	0005h			; (BDOS, in layout.inc, is where the BDOS is)
+
+	ORG	0100h
+START:	LD	SP,STACK
+	LD	HL,(0001h)		; WBOOT's entry, BIOS + 3; XBIOS is the 18th, BIOS + 51
+	LD	DE,48
+	ADD	HL,DE
+	LD	A,(HL)
+	CP	0C3h
+	JP	NZ,NOTOURS
+	LD	(XBV+1),HL
+	XOR	A
+	CALL	XBV			; HL = the card control block: 'P', '3', 1
+	LD	A,(HL)
+	CP	'P'
+	JP	NZ,NOTOURS
+	INC	HL
+	LD	A,(HL)
+	CP	'3'
+	JP	NZ,NOTOURS
+	LD	A,(SCRMODE)		; a BIOS from before SCREEN leaves this 0
+	CP	SCRMAP
+	JR	Z,ST1
+	CP	05h
+	JP	NZ,NOTOURS
+ST1:	LD	HL,0081h		; the number after the command
+	LD	A,(0080h)
+	LD	B,A
+	LD	E,0
+ST2:	LD	A,B
+	OR	A
+	JR	Z,ST4
+	LD	A,(HL)
+	INC	HL
+	DEC	B
+	CP	' '
+	JR	Z,ST2
+	SUB	'0'
+	CP	10
+	JR	NC,USAGE
+	LD	C,A			; E = E x 10 + the digit, kept under 256
+	LD	A,E
+	CP	26
+	JR	NC,USAGE
+	ADD	A,A
+	ADD	A,A
+	ADD	A,E
+	ADD	A,A
+	ADD	A,C
+	JR	C,USAGE
+	LD	E,A
+	JR	ST2
+ST4:	LD	A,E
+	OR	A
+	JR	Z,USAGE
+	LD	HL,KINDS		; the width asked for
+	LD	BC,KINDLEN
+ST5:	LD	A,(HL)
+	OR	A
+	JR	Z,USAGE
+	CP	E
+	JR	Z,ST6
+	ADD	HL,BC
+	JR	ST5
+ST6:	PUSH	HL
+	LD	HL,WORK0		; the work, and the consoles, to C000h
+	LD	DE,0C000h
+	LD	BC,WORKLEN
+	LDIR
+	POP	HL			; and this width's entry, there for it
+	LD	DE,KIND
+	LD	BC,KINDLEN
+	LDIR
+	LD	A,2			; XBIOS 2: WORK called in screen mode
+	LD	HL,WORK
+	CALL	XBV
+	RST	0
+
+USAGE:	LD	DE,MUSE
+	CALL	SAY
+	LD	A,(CONSW)		; the width now (0: the system's 64), two digits
+	OR	A
+	JR	NZ,US1
+	LD	A,64
+US1:	LD	B,'0'-1
+US2:	INC	B
+	SUB	10
+	JR	NC,US2
+	ADD	A,'0'+10
+	LD	(MNOW+1),A
+	LD	A,B
+	LD	(MNOW),A
+	LD	DE,MNOW0
+	CALL	SAY
+	RST	0
+
+NOTOURS:
+	LD	DE,MNOT
+	CALL	SAY
+	RST	0
+
+SAY:	LD	C,9
+	JP	CALLB
+
+XBV:	JP	0			; plus3-cpm's XBIOS, once found
+
+MUSE:	DEFB	'SCREEN 64: 64 columns, the system''s own', 13, 10
+	DEFB	'SCREEN 51: 51 columns, a wider font', 13, 10
+	DEFB	'SCREEN 80: 80 columns, on a Timex hi-res screen (a Next, a ZX-Uno; not a +3''s)', 13, 10, '$'
+MNOW0:	DEFB	'Now '
+MNOW:	DEFB	'64.', 13, 10, '$'
+MNOT:	DEFB	'SCREEN needs plus3-cpm''s BIOS, from the same release.', 13, 10, '$'
+
+; each width: its columns, the screen mode, then its console's image and length, its font's (0: none)
+KINDS:	DEFB	64, SCRMAP
+	DEFW	CONS64, CONS64L, 0, 0
+KINDLEN	EQU	$-KINDS
+	DEFB	51, SCRMAP
+	DEFW	CONS51, CONS51L, 0, 0
+	DEFB	80, 05h
+	DEFW	CONS80, CONS80L, FONT80, 768
+	DEFB	0
+
+; -- the work, at C000h in page 3, in screen mode (the old screen's page at 4000h) -----------------------------
+WORK0:
+	DISP	0C000h
+KIND:					; the width asked for, copied here
+KCOLS:	DEFB	0
+KMODE:	DEFB	0
+KIMG:	DEFW	0
+KLEN:	DEFW	0
+KFONT:	DEFW	0
+KFLEN:	DEFW	0
+
+WORK:	LD	A,(SCRMODE)
+	LD	B,A			; B = the old screen mode, C = the new
+	LD	A,(KMODE)
+	LD	C,A
+	CP	B
+	JR	Z,WK3			; the same page: just the console
+	LD	A,(NOFDC)		; a RAM disk? it moves from the new screen's page to the old one's
+	OR	A
+	JR	Z,WK3
+	LD	HL,(RDORG)
+	LD	DE,'D' << 8 | 'R'
+	OR	A
+	SBC	HL,DE
+	JR	NZ,WK3
+	LD	HL,4000h
+WK1:	PUSH	BC
+	PUSH	HL
+	LD	A,C			; the new screen's page at 4000h: a sector of the disk to the host buffer
+	CALL	E_SETMAP
+	LD	DE,HSTBUF
+	LD	BC,512
+	LDIR
+	POP	DE
+	POP	BC
+	PUSH	BC
+	PUSH	DE
+	LD	A,B			; the old one's: the sector back, there
+	CALL	E_SETMAP
+	LD	HL,HSTBUF
+	LD	BC,512
+	LDIR
+	EX	DE,HL
+	POP	DE
+	POP	BC
+	BIT	7,H			; to 8000h: done
+	JR	Z,WK1
+WK3:	LD	A,C			; the new screen's page at 4000h, for good
+	LD	(SCRMODE),A
+	CALL	E_SETMAP
+	LD	HL,(KFONT)		; its font, if it has one apart
+	LD	BC,(KFLEN)
+	LD	A,B
+	OR	C
+	JR	Z,WK4
+	LD	DE,5800h
+	LDIR
+WK4:	LD	HL,(KIMG)		; the console
+	LD	BC,(KLEN)
+	LD	DE,5B00h
+	LDIR
+	CALL	M_CLRSCR
+	LD	A,(KMODE)
+	CP	05h
+	JR	NZ,WK5
+	LD	A,06h			; hi-res, black ink on (bright) white paper, from page 5
+	OUT	(0FFh),A
+	XOR	A
+	JR	WK6
+WK5:	XOR	A			; the usual screen, from page 7, a white border
+	OUT	(0FFh),A
+	LD	A,7
+	OUT	(0FEh),A
+	LD	A,08h
+WK6:	LD	BC,P7FFD
+	OUT	(C),A
+	LD	A,(KCOLS)
+	CP	64
+	JR	NZ,WK7
+	XOR	A
+WK7:	LD	(CONSW),A
+	RET
+
+CONS64:	INCBIN	"build/cons.bin"
+CONS64L	EQU	$-CONS64
+CONS51:	INCBIN	"build/cons51.bin"
+CONS51L	EQU	$-CONS51
+CONS80:	INCBIN	"build/cons80.bin"
+CONS80L	EQU	$-CONS80
+FONT80:	INCBIN	"build/font5.bin"
+	ASSERT	$ <= CCP		; (C000h up to the BDOS is the TPA's top, in page 3)
+	ENT
+WORKLEN	EQU	$-WORK0
+
+	DEFS	64
+STACK:

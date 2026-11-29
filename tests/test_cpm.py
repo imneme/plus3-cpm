@@ -7,6 +7,7 @@ Research shipped (the image inside dr/MOVCPM.COM), byte for byte but for its ser
 disk on omse-ai's +3 (https://github.com/imneme/omse-ai, its `next` branch for now; see tests/cpmrun.py) and
 use it as a person would: DIR, STAT, PIP, and ASM, LOAD and HELLO.
 """
+import ctypes
 import os
 import sys
 import unittest
@@ -572,6 +573,69 @@ class CpmCfgFromBasic(unittest.TestCase):
 
 
 @unittest.skipUnless(have_plus3(), "needs omse-ai with its +3 (set OMSE_AI to a checkout of its next branch)")
+class Screens(unittest.TestCase):
+    """SCREEN.COM on a +3: 51 columns in OpenCPM+3's 5-pixel font on the usual screen, 80 on the Timex hi-res
+    screen (omse-ai's Timex modes on: a +3 never had them, a Next does), and back to the system's 64."""
+    @classmethod
+    def setUpClass(cls):
+        d, _ = build.disk()
+        cls.zx = cpmrun.boot(d.to_edsk())
+        cls.zx.timex()
+
+    def test_1_fifty_one_columns(self):
+        zx = self.zx
+        s = command(zx, 'screen 51')
+        self.assertEqual(cpmrun.columns(zx), 51)
+        self.assertEqual(s.strip(), 'A>#')                  # cleared, and the warm boot's prompt
+        self.assertIn('SCREEN   COM', command(zx, 'dir'))
+        rows = command(zx, 'x' * 60).splitlines()           # the CCP's echo wraps at 51, then its "?"
+        i = rows.index('A>' + 'x' * 49)
+        self.assertEqual(rows[i + 1], 'x' * 11)
+        self.assertEqual(rows[i + 2], 'X' * 51)
+        self.assertEqual(rows[i + 3], 'X' * 9 + '?')
+        self.assertEqual(zx.timex_port, 0)
+        self.assertTrue(zx.lib.zx_paging(zx.z) & 8)        # page 7's screen still
+
+    def test_2_eighty_columns_on_the_hi_res_screen(self):
+        zx = self.zx
+        command(zx, 'screen 80')
+        self.assertEqual(cpmrun.columns(zx), 80)
+        self.assertEqual(zx.timex_port, 6)                   # hi-res, black ink
+        self.assertFalse(zx.lib.zx_paging(zx.z) & 8)       # page 5's screen
+        rows = command(zx, 'y' * 85).splitlines()
+        i = rows.index('A>' + 'y' * 78)
+        self.assertEqual(rows[i + 1], 'y' * 7)
+        self.assertEqual(rows[i + 2], 'Y' * 80)
+        self.assertEqual(rows[i + 3], 'Y' * 5 + '?')
+        s = command(zx, 'stat')
+        self.assertIn('A: R/W, Space:', s)
+        # and what the Timex hi-res screen shows: the prompt's A, at pixel 16, in bright black on bright white
+        top = s.splitlines().index('A>#') if 'A>#' in s.splitlines() else None
+        self.assertIsNotNone(top)
+        zx.run(2)
+        data, w, _ = zx.indices(border=False, wide=True)
+        glyph = cpmrun.GLYPHS5[8 * (ord('A') - 32):8 * (ord('A') - 31)]
+        for k in range(8):
+            y = top * 8 + k
+            want = [8 if (glyph[k] >> (7 - b)) & 1 else 15 for b in range(6)]
+            self.assertEqual(list(data[y * w + 16:y * w + 22]), want, f'row {k}')
+
+    def test_3_back_to_sixty_four(self):
+        zx = self.zx
+        s = command(zx, 'screen 64')
+        self.assertEqual(cpmrun.columns(zx), 64)
+        self.assertEqual(s.strip(), 'A>#')
+        self.assertEqual(zx.timex_port, 0)
+        self.assertTrue(zx.lib.zx_paging(zx.z) & 8)
+        self.assertIn('SCREEN   COM', command(zx, 'dir'))
+
+    def test_4_it_says_how(self):
+        s = command(self.zx, 'screen')
+        self.assertIn('SCREEN 80: 80 columns', s)
+        self.assertIn('Now 64.', s)
+        self.assertIn('SCREEN 51: 51 columns', command(self.zx, 'screen 72'))
+
+
 class FromTape(unittest.TestCase):
     """A +2A: no floppy controller at all. CPMBOOT.TAP (build.py --tape) loads from the menu's Loader; A: is the
     RAM disk it brings (CARD.COM, CPM.CFG, PIP.COM), and CARD puts in the card's drives, here from a card shared
@@ -579,8 +643,10 @@ class FromTape(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         cls.tmp = tempfile.TemporaryDirectory()
-        img = card(cls.tmp.name, {'CPM/C.P3D': p3d(1, [('HELLO.TXT', HELLO_TXT)]).data}, shared=8192)
+        img = card(cls.tmp.name, {'CPM/C.P3D': p3d(1, [('HELLO.TXT', HELLO_TXT),
+                                                        ('SCREEN.COM', build.screen_com())]).data}, shared=8192)
         cls.zx = zx = cpmrun.Speccy(model='+2a', boot_frames=0)
+        zx.timex()                              # (for test_4: a +2A never had them; a Next does)
         zx.fit_divmmc(None, card=str(img), writable=True, write_protect=False, boot_frames=0)
         zx.insert_tape(build.tape())
         zx.run(200)
@@ -610,6 +676,23 @@ class FromTape(unittest.TestCase):
         command(self.zx, 'pip c:=a:card.com')
         self.assertIn('CARD     COM', command(self.zx, 'dir c:'))
         self.assertIn('B: Select', command(self.zx, 'dir b:', '#', most=200))
+
+    def test_4_screen_80_moves_the_ram_disk_and_back(self):
+        zx = self.zx
+        command(zx, '')                                 # (test_3's Bdos Err waits for a key)
+        command(zx, 'c:screen 80')
+        self.assertEqual(cpmrun.columns(zx), 80)
+        page7 = ctypes.string_at(zx.lib.zx_bank(zx.z, 7), 16384)
+        self.assertIn(b'CARD    COM', page7[:1024])     # A:'s directory, now in page 7
+        for name in ('CARD     COM', 'CPM      CFG', 'PIP      COM'):
+            self.assertIn(name, command(zx, 'dir a:'))
+        command(zx, 'era a:hi.txt')                     # (test_3's: the 16K disk is full with it)
+        command(zx, 'pip a:hires.txt=c:hello.txt')      # written to the disk where it is now
+        command(zx, 'c:screen 64')
+        self.assertEqual(cpmrun.columns(zx), 64)
+        page5 = ctypes.string_at(zx.lib.zx_bank(zx.z, 5), 16384)
+        self.assertIn(b'HIRES   TXT', page5[:1024])     # and back in page 5, with what was written
+        self.assertIn(HELLO_TXT.decode().strip(), command(zx, 'type a:hires.txt'))
 
 
 

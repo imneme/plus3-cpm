@@ -4,6 +4,8 @@
 ;   run mode    1FFD = 01h  pages 0 1 2 3: 64K of RAM for CP/M and its programs
 ;   screen mode 1FFD = 07h  pages 4 7 6 3: page 4 (the card's driver) at 0000h, page 7 (the screen, then the
 ;                           console) at 4000h, page 6 (the CCP and BDOS's copy, then sys6) at 8000h
+;               or   05h  pages 4 5 6 3, once SCREEN 80 has made page 5 the screen's (SCRMODE says which);
+;                           a RAM disk lives in the other of pages 5 and 7
 ; Page 3 is at C000h in both: the CCP, the BDOS, the resident BIOS, its data and the host buffer.
 CCP	EQU	0E100h
 BDOS	EQU	0E906h			; the BDOS's entry: past its six-byte serial number
@@ -98,6 +100,8 @@ CURBLK	EQU	VARS+46			; and a block
 XDEST	EQU	VARS+47			; 2
 XLEN	EQU	VARS+49			; 2
 NOFDC	EQU	VARS+51			; no floppy controller (IN 2FFDh read FFh): A: is a RAM disk, if one came
+SCRMODE	EQU	VARS+52			; screen mode's 1FFD: SCRMAP (07h), or 05h for SCREEN 80's hi-res screen
+CONSW	EQU	VARS+53			; the console's columns, once SCREEN.COM has changed it (0: the system's 64)
 
 ; a +3-ish machine with no floppy (a +2A): the tape booter puts a RAM-disk handler here in page 6 (ramdisk.z80)
 RDORG	EQU	0B800h			; 'R', 'D', then JP INIT (DPB0 made the RAM disk's), JP READ, JP WRITE
