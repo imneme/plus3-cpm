@@ -1,0 +1,19 @@
+MINI-SK: an S/K/I/B/C combinator reduction machine, lazy, with
+16-bit data, by Melissa O'Neill (c) 2020, MIT licence:
+github.com/imneme/mini-sk. Built for CP/M with HI-TECH C 3.09,
+(c) 1984-87 HI-TECH Software.
+
+Run MINISK, then type a term at Term>. Some to try:
+
+  (((+ I) 4200) 54)            adds two numbers: 4254
+  ((K a) b)                    K keeps the first: 'a
+  @@(#5 #3) @@CP'x @@PI10      3^5 = 243 x's, then a newline
+  ((((#6 #3) ((C +) 1)) I 0))  3^6 as a number: 729
+  ((($fact #5) ((+ I) 1)) 0)   5! = 120, which Mini-SK prints
+                               as 'x (it shows printable
+                               numbers as characters)
+
+@ is the same as ( and closing brackets are optional. #n is a
+Church numeral, 'c a character, and $name one of the macros
+listed when it starts. Leave with ^Z (EXTEND Z) and RETURN.
+

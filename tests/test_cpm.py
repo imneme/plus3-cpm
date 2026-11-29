@@ -208,6 +208,24 @@ class TwoDrives(unittest.TestCase):
         self.assertIn('Hello from CP/M on the Spectrum +3!', self.run_command('hello', 'B>#'))
         self.assertIn('COLOURS', self.run_command('dir', 'B>#'))
 
+    def test_4_mini_sk_from_b(self):
+        """Melissa's Mini-SK (demos/MINISK.COM, HI-TECH C's runtime): a term in, its value out, ^Z back."""
+        demos, _ = build.disk([str(ROOT / 'demos' / 'MINISK.COM')], plain=True)
+        zx = cpmrun.boot(build.disk()[0].to_edsk(), b=demos.to_edsk())
+        for text, prompt in (('b:minisk', 'Term> #'), ('(((+ I) 4200) 54)', 'Term> #')):
+            cpmrun.type_line(zx, text)
+            for _ in range(2000):
+                zx.run(25)
+                if cpmrun.screen(zx).rstrip().endswith(prompt):
+                    break
+        self.assertIn('4254', cpmrun.screen(zx))
+        cpmrun.type_line(zx, '\x1a')
+        for _ in range(400):
+            zx.run(25)
+            if cpmrun.screen(zx).rstrip().endswith('A>#'):
+                break
+        self.assertTrue(cpmrun.screen(zx).rstrip().endswith('A>#'), cpmrun.screen(zx)[-200:])
+
     def test_3_colour_codes_swallowed(self):
         s = self.run_command('b:colours')
         self.assertIn('Clean text', s)

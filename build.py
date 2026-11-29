@@ -5,7 +5,7 @@
     python3 build.py OUT.dsk --plain the system alone
     python3 build.py OUT.dsk X.COM   the system, the utilities, and X.COM
     python3 build.py OUT.dsk --diag  a diagnostic disk: a failed disk operation prints the controller's bytes
-    python3 build.py OUT.dsk --demos the demos disk for drive B: (demos/*.COM; see demos/README.md)
+    python3 build.py OUT.dsk --demos the demos disk for drive B: (demos/*.COM and *.TXT; see demos/README.md)
     python3 build.py --classic       with Digital Research's BDOS exactly as it is, without the patch below
 
 What goes in:
@@ -150,7 +150,7 @@ def main():
     args = [a for a in args if a not in ('--plain', '--diag', '--demos', '--classic')]
     if demos:
         plain = True
-        args = args[:1] + [str(p) for p in sorted((ROOT / 'demos').glob('*.COM'))] + args[1:]
+        args = args[:1] + [str(p) for p in sorted((ROOT / 'demos').glob('*.COM')) + sorted((ROOT / 'demos').glob('*.TXT'))] + args[1:]
     out = Path(args[0]) if args else BUILD / 'plus3-cpm.dsk'
     d, nbios = disk(args[1:], plain, diag, classic=classic)
     out.parent.mkdir(parents=True, exist_ok=True)
