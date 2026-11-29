@@ -471,6 +471,11 @@ class CardShapes(unittest.TestCase):
         self.assertNotIn('CARD', cpmrun.screen(zx))
         self.assertIn('CARD: no card', command(zx, 'card'))
 
+    def test_a_card_with_no_drives_says_so_at_the_cold_boot(self):
+        """Melissa, on the PYNQ: "there wasn't any evidence CARD.COM had run". Only "no card" is quiet now."""
+        zx = boot_with({})
+        self.assertIn('CARD: no drives on the card', cpmrun.screen(zx))
+
     def test_run_again_by_hand(self):
         zx = boot_with({'CPM/C.P3D': p3d(1, [('HELLO.TXT', HELLO_TXT)]).data})
         command(zx, 'c:', 'C>#')

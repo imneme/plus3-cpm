@@ -115,11 +115,8 @@ ST3:	PUSH	AF
 	POP	AF
 	DEC	A
 	JR	NZ,ST3
-ST5:	LD	A,(NMOUNT)
-	OR	A
-	JR	NZ,FINISH
-	LD	A,(QUIET)
-	OR	A
+ST5:	LD	A,(NMOUNT)		; a card but no drives: said even at the cold boot, so it's plain CARD
+	OR	A			; ran (only "no card" is quiet then: a +3 with floppies alone isn't told)
 	JR	NZ,FINISH
 	LD	DE,M_NONE
 	CALL	PRMSG
