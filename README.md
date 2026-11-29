@@ -59,11 +59,18 @@ A: and B:, and CP/M still boots from the floppy in A:.
 2. **Put .p3d drive images on the card**: in a folder `CPM` as `C.P3D`, `D.P3D` and so on up to `P.P3D`, or
    wherever `CPM.CFG` says. A .p3d is the drive image NextZXOS uses. A Spectrum Next makes one with
    `.MKDATA "/CPM/C.P3D" 8`, and `tools/mkp3d.py` makes one anywhere (`python3 tools/mkp3d.py new C.P3D`).
-   The release has an empty 8 MB `C.P3D`. CP/M 2.2 can use 8 MB a drive at most, so the 16 MB images NextZXOS
-   makes by default won't mount. Each image must be in one piece on the card, because CP/M reads it by sector; copying
-   it to a freshly formatted card does that, and CARD says if one isn't.
+   CP/M 2.2 can use 8 MB a drive at most, so the 16 MB images NextZXOS makes by default won't mount. Each
+   image must be in one piece on the card, because CP/M reads it by sector; copying it to a freshly
+   formatted card does that, and CARD says if one isn't.
 3. **Boot as usual.** `CARD.COM` runs at the cold boot and lists the drives it put in, like
    `C: /CPM/C.P3D, 8 MB`. Run `CARD` again after changing `CPM.CFG` or the card.
+
+To try it without making anything, the release has `plus3-cpm-card.zip`: a 64 MB card image whose C: holds the
+demos and a README, and whose D: is empty. It's there twice. `plus3-cpm-card.img` is the card's sectors, for
+emulators and tools that take a raw image (and for writing to a real card). `plus3-cpm-card.hdf` is the same
+card for Fuse and Retro Virtual Machine, which want the HDF format: a 128-byte header ("RS-IDE", and the
+card's size) and then the same sectors, so the two files look the same size. Its two `.p3d` images can be
+copied off it onto a card of your own.
 
 `CPM.CFG`, on the boot disk, says which image is which drive, a line each:
 
