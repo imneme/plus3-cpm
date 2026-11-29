@@ -218,6 +218,7 @@ beside them.
 | `dr/bin/` | DR's utilities for the disk |
 | `build.py` | puts it all together: `python3 build.py` makes `build/plus3-cpm.dsk` (needs Python 3 and [sjasmplus](https://github.com/z00m128/sjasmplus), the assembler Barleycorn uses) |
 | `tools/mkclassics.py` | the classics card: HI-TECH C and BBC BASIC on a card image, fetched, not kept here |
+| `tools/mkcard.py` | the demos card: the demos and SCREEN.COM on a card image |
 | `tests/` | `python3 -m unittest discover -s tests` (the classic software is fetched, pinned, by `tests/classics.py`) |
 
 The assembled CCP is the CCP Digital Research shipped, byte for byte, except for its serial number. The test

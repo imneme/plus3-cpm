@@ -668,6 +668,36 @@ class Screens(unittest.TestCase):
         self.assertEqual(cpmrun.columns(zx), 64)
 
 
+class TheDemosCard(unittest.TestCase):
+    """tools/mkcard.py's card, as released: CARD puts its drives in, and its README reads whole at 51 columns."""
+    def test_it_mounts_and_its_readme_fits_51_columns(self):
+        sys.path.insert(0, str(Path(build.ROOT) / 'tools'))
+        import mkcard
+        import zipfile
+        t = tempfile.TemporaryDirectory()
+        self.addCleanup(t.cleanup)
+        z = Path(t.name) / 'card.zip'
+        sys.argv, argv = ['mkcard.py', str(z)], sys.argv
+        try:
+            mkcard.main()
+        finally:
+            sys.argv = argv
+        img = Path(t.name) / 'card.img'
+        img.write_bytes(zipfile.ZipFile(z).read('plus3-cpm-card.img'))
+        d, _ = build.disk()
+        zx = cpmrun.boot(d.to_edsk(), frames=900, card=str(img))
+        s = cpmrun.screen(zx)
+        self.assertIn('C: /CPM/C.P3D, 8 MB', s)
+        self.assertIn('D: /CPM/D.P3D, 1 MB', s)
+        for name in ('MINISK   COM', 'SCREEN   COM', 'ELVES    COM'):
+            self.assertIn(name, command(zx, 'dir c:'))
+        command(zx, 'screen 51')
+        s = command(zx, 'type c:readme.txt')
+        for line in mkcard.README.decode().splitlines():
+            if line:
+                self.assertIn(line, s.splitlines())
+
+
 class FromTape(unittest.TestCase):
     """A +2A: no floppy controller at all. CPMBOOT.TAP (build.py --tape) loads from the menu's Loader; A: is the
     RAM disk it brings (CARD.COM, CPM.CFG, PIP.COM), and CARD puts in the card's drives, here from a card shared
