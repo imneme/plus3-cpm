@@ -7,6 +7,7 @@ Research shipped (the image inside dr/MOVCPM.COM), byte for byte but for its ser
 disk on omse-ai's +3 (https://github.com/imneme/omse-ai, its `next` branch for now; see tests/cpmrun.py) and
 use it as a person would: DIR, STAT, PIP, and ASM, LOAD and HELLO.
 """
+import os
 import sys
 import unittest
 from pathlib import Path
@@ -609,6 +610,40 @@ class FromTape(unittest.TestCase):
         command(self.zx, 'pip c:=a:card.com')
         self.assertIn('CARD     COM', command(self.zx, 'dir c:'))
         self.assertIn('B: Select', command(self.zx, 'dir b:', '#', most=200))
+
+
+
+@unittest.skipUnless(have_plus3() and os.environ.get('OMSE_AI_P3E'),
+                     "needs omse-ai and Garry Lancaster's +3e ROMs (set OMSE_AI_P3E to their folder)")
+class FromPartition(unittest.TestCase):
+    """The +3e (its ROMs on omse-ai's +2A, the divMMC's automap off): a +3DOS partition at c:, CPMINST.TAP puts
+    the program there, and LOAD "c:cpm" starts CP/M with no tape."""
+    def test_install_then_load_from_the_partition(self):
+        sys.path.insert(0, str(cpmrun.OMSE_AI / 'tests'))
+        import test_plus2a as T
+        t = tempfile.TemporaryDirectory()
+        self.addCleanup(t.cleanup)
+        blank = Path(t.name) / 'blank.img'
+        blank.write_bytes(bytes(32 * 1048576))
+        zx = cpmrun.Speccy(model='+2a', roms_plus2a=T.p3e_roms(), boot_frames=0)
+        zx.fit_divmmc(None, card=str(blank), writable=True, write_protect=False, boot_frames=0)
+        zx.run(300)
+        T.quiet(zx)
+        zx.hold('DOWN', 3); zx.run(10); zx.hold('ENTER', 3); zx.run(40)    # +3 BASIC
+        for ln in ('FORMAT TO 0,15', 'Y', 'NEW DATA "cpm",1', 'MOVE "c:" IN "cpm"', 'LOAD "t:"'):
+            T.say(zx, ln)
+            T.quiet(zx)
+        zx.insert_tape(build.tape(install=True))
+        T.say(zx, 'LOAD ""')
+        T.quiet(zx)
+        zx.run(300)
+        self.assertIn('Now LOAD "c:cpm" starts CP/M', ' '.join(zx.screen_text().split()))
+        T.say(zx, 'LOAD "c:cpm"')
+        for _ in range(80):
+            zx.run(25)
+            if cpmrun.screen(zx).rstrip().endswith('A>#'):
+                break
+        self.assertIn('CP/M 2.2 (58K)', cpmrun.screen(zx))
 
 
 if __name__ == '__main__':
