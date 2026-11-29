@@ -108,6 +108,12 @@ gives CP/M's Select error. A: is for getting started, not for keeping work: it's
 so work on the card's drives. The divMMC's automap must be off here too. CARD finds the first FAT partition on
 the card, so a card shared with the +3e (its own partition first, as Garry Lancaster's scheme lays out) works.
 
+On a +3e (Garry Lancaster's ROMs), the same program can live on a +3DOS partition of the card instead, so no
+tape is needed after the first time. Make a partition and map it to C: (`NEW DATA "cpm",1` then
+`MOVE "c:" IN "cpm"`), and load `CPMINST.TAP` (`python3 build.py OUT.tap --install`) with `LOAD "t:"` then
+`LOAD ""`. It saves the program and a loader there. After that, `LOAD "c:cpm"` starts CP/M. It also saves the
+loader as `DISK`, so with that partition mapped to A: (`MOVE "a:" IN "cpm" ASN`) the menu's Loader starts CP/M.
+
 ## Classic software
 
 Two classics are tested on it, from a card drive, and come ready to use on the release's classics card,

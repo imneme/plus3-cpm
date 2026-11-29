@@ -8,6 +8,7 @@
     python3 build.py OUT.dsk --demos the demos disk for drive B: (demos/*.COM and *.TXT; see demos/README.md)
     python3 build.py --classic       with Digital Research's BDOS exactly as it is, without the patch below
     python3 build.py OUT.tap --tape  CPMBOOT.TAP, for a +3-ish machine with no floppy (a +2A, or the +3e)
+    python3 build.py OUT.tap --install  CPMINST.TAP: on the +3e, puts the same program on the partition at c:
 
 What goes in:
   - Digital Research's CCP and BDOS (dr/OS2CCP.ASM, dr/OS3BDOS.ASM) through tools/asm8080.py, at DC00h and
@@ -173,7 +174,16 @@ def tap_block(flag, data):
     return len(b).to_bytes(2, 'little') + b
 
 
-def tape():
+def num(n):
+    """A number in a BASIC line: its digits, then 0Eh and its five-byte form."""
+    return str(n).encode() + bytes([0x0E, 0, 0, n & 0xFF, n >> 8, 0])
+
+
+def line(n, body):
+    return n.to_bytes(2, 'big') + len(body).to_bytes(2, 'little') + body
+
+
+def tape(install=False):
     """CPMBOOT.TAP: for a +3-ish machine with no floppy. BASIC (10 CLEAR 32767: LOAD ""CODE: RANDOMIZE USR 32768)
     and one CODE block at 8000h: tapeboot.z80, the system tracks' image, ramdisk.z80, and drive A:'s 16K image
     (CARD.COM, CPM.CFG and PIP.COM)."""
@@ -188,23 +198,36 @@ def tape():
         sys.exit('the tape booter or the RAM-disk handler is over 256 bytes')
     code = stub.ljust(0x100, b'\0') + image + rd.ljust(0x100, b'\0') + a
     assert len(code) == 0x6400
-    num = lambda n: str(n).encode() + bytes([0x0E, 0, 0, n & 0xFF, n >> 8, 0])
     body = bytes([0xFD]) + num(32767) + b':' + bytes([0xEF]) + b'""' + bytes([0xAF]) + b':' + bytes([0xF9, 0xC0]) \
         + num(32768) + b'\r'
-    basic = (10).to_bytes(2, 'big') + len(body).to_bytes(2, 'little') + body
+    if install:                                  # the +3e: the program onto the partition at c:, and a loader
+        boot = (bytes([0xFD]) + num(32767) + b':' + bytes([0xEF]) + b'"c:cpmsys"' + bytes([0xAF]) + num(32768)
+                + b':' + bytes([0xF9, 0xC0]) + num(32768) + b'\r')
+        inst = (bytes([0xFD]) + num(32767) + b':' + bytes([0xEF]) + b'""' + bytes([0xAF]) + num(32768) + b':'
+                + bytes([0xF8]) + b'"c:cpmsys"' + bytes([0xAF]) + num(32768) + b',' + num(25600) + b':'
+                + bytes([0xF8]) + b'"c:cpm"' + bytes([0xCA]) + num(10) + b':'
+                + bytes([0xF8]) + b'"c:disk"' + bytes([0xCA]) + num(10) + b':'
+                + bytes([0xF5]) + b'"Now LOAD ""c:cpm"" starts CP/M"\r')
+        basic = line(10, boot) + line(30, inst)
+        start = 30
+    else:
+        basic = line(10, body)
+        start = 10
     head = lambda kind, name, n, p1, p2: bytes([kind]) + name.ljust(10).encode() + n.to_bytes(2, 'little') \
         + p1.to_bytes(2, 'little') + p2.to_bytes(2, 'little')
-    return (tap_block(0, head(0, 'CPM', len(basic), 10, len(basic))) + tap_block(0xFF, basic)
+    return (tap_block(0, head(0, 'CPM', len(basic), start, len(basic))) + tap_block(0xFF, basic)
             + tap_block(0, head(3, 'CPMSYS', len(code), 0x8000, 0x8000)) + tap_block(0xFF, code))
 
 
 def main():
     args = sys.argv[1:]
     plain, diag, demos, classic = '--plain' in args, '--diag' in args, '--demos' in args, '--classic' in args
-    if '--tape' in args:
-        out = Path([a for a in args if a != '--tape'][0] if len(args) > 1 else BUILD / 'CPMBOOT.TAP')
+    if '--tape' in args or '--install' in args:
+        inst = '--install' in args
+        rest = [a for a in args if a not in ('--tape', '--install')]
+        out = Path(rest[0] if rest else BUILD / ('CPMINST.TAP' if inst else 'CPMBOOT.TAP'))
         out.parent.mkdir(parents=True, exist_ok=True)
-        out.write_bytes(tape())
+        out.write_bytes(tape(install=inst))
         print(f'{out}: {out.stat().st_size} bytes')
         return
     args = [a for a in args if a not in ('--plain', '--diag', '--demos', '--classic')]
