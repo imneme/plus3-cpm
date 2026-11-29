@@ -340,43 +340,20 @@ WRITEHST:
 ; a card's drive: HL = the driver's entry. Its sector: the drive's base (CBASE) + HSTTRK x 128 + HSTSEC (a
 ; .p3d's tracks are 128 sectors of 512, and it has no reserved tracks), in BC:DE
 CARDHST:
-	PUSH	HL
-	SUB	2
-	ADD	A,A
-	ADD	A,A
-	LD	E,A
-	LD	D,0
-	LD	HL,CBASE
-	ADD	HL,DE
-	PUSH	HL
+	PUSH	HL			; a card's drive: B = which (0-13), DE = the sector of its image (1 + the track x
+	SUB	2			; 128 + the sector: sector 0 is the .p3d header); the driver finds it on the card
+	LD	B,A
 	LD	HL,(HSTTRK)		; the track x 128 is the track / 2 a byte up, its low bit becoming bit 7
 	XOR	A
 	SRL	H
 	RR	L
 	RRA
+	LD	D,L
 	LD	E,A
 	LD	A,(HSTSEC)
 	OR	E
 	LD	E,A
-	LD	D,L
-	LD	C,H
-	LD	B,0
-	POP	HL			; + the base
-	LD	A,E
-	ADD	A,(HL)
-	LD	E,A
-	INC	HL
-	LD	A,D
-	ADC	A,(HL)
-	LD	D,A
-	INC	HL
-	LD	A,C
-	ADC	A,(HL)
-	LD	C,A
-	INC	HL
-	LD	A,B
-	ADC	A,(HL)
-	LD	B,A
+	INC	DE
 	POP	HL
 	CALL	JPHL6			; the driver, in page 4: screen mode already
 	OR	A

@@ -12,8 +12,15 @@
 
 	ORG	0000h
 	JP	INIT			; 0000h: the card woken; A = 0 if it worked, C = its kind (1 bytes, 2 sectors)
-	JP	RDSEC			; 0003h: BC:DE = a sector, read into HSTBUF; A = 0 if it worked
-	JP	WRSEC			; 0006h: BC:DE = a sector, written from HSTBUF; A = 0 if it worked
+	JP	RDMAP			; 0003h: B = a card drive (0-13), DE = a sector of its image: read into HSTBUF
+	JP	WRMAP			; 0006h: the same, written from HSTBUF (A = 0 if it worked, for all four)
+	JP	RDSEC			; 0009h: BC:DE = a sector of the card itself, read into HSTBUF (CARD's FAT walk)
+
+; Each drive's image, wherever the FAT put its clusters, as runs: CARD.COM writes them. TABLE has a drive's first
+; run and how many (2 bytes each); a run is the image's sector it starts at (2), the card's sector (4) and the
+; sectors in it (2).
+TABLE	EQU	0300h			; past this code (ASSERTed at its end)
+RUNS	EQU	0340h
 
 HSTBUF	EQU	0FE00h
 SPI	EQU	0EBh
@@ -190,6 +197,72 @@ ADDR:	LD	A,(KIND)
 	RL	B
 	RET
 
+RDMAP:	CALL	MAP
+	JP	NZ,FAIL
+	JR	RDSEC
+WRMAP:	CALL	MAP
+	JP	NZ,FAIL
+	JP	WRSEC
+
+; B = the drive, DE = the image's sector: BC:DE = the card's, Z; NZ if no run holds it
+MAP:	LD	L,B
+	LD	H,0
+	ADD	HL,HL
+	ADD	HL,HL
+	LD	BC,TABLE
+	ADD	HL,BC
+	LD	C,(HL)
+	INC	HL
+	LD	B,(HL)
+	INC	HL
+	LD	A,(HL)
+	INC	HL
+	LD	H,(HL)
+	LD	L,A			; HL = the runs, IX = the first
+	PUSH	BC
+	POP	IX
+MAP1:	LD	A,H
+	OR	L
+	JR	Z,MAPNO
+	PUSH	HL
+	LD	L,(IX+0)		; the sector less the run's start
+	LD	H,(IX+1)
+	EX	DE,HL
+	OR	A
+	SBC	HL,DE
+	JR	C,MAP2			; before this run
+	LD	C,(IX+6)
+	LD	B,(IX+7)
+	PUSH	HL
+	OR	A
+	SBC	HL,BC
+	POP	HL
+	JR	C,MAPHIT		; within it
+MAP2:	ADD	HL,DE			; the sector again, in DE
+	EX	DE,HL
+	POP	HL
+	DEC	HL
+	LD	BC,8
+	ADD	IX,BC
+	JR	MAP1
+MAPHIT:	POP	BC			; the card's sector: the run's + the offset
+	LD	A,(IX+2)
+	ADD	A,L
+	LD	E,A
+	LD	A,(IX+3)
+	ADC	A,H
+	LD	D,A
+	LD	A,(IX+4)
+	ADC	A,0
+	LD	C,A
+	LD	A,(IX+5)
+	ADC	A,0
+	LD	B,A
+	XOR	A
+	RET
+MAPNO:	OR	1
+	RET
+
 RDSEC:	CALL	ADDR
 	LD	A,51h			; CMD17: one block
 	LD	L,0FFh
@@ -255,3 +328,4 @@ WR3:	IN	A,(SPI)
 WR4:	CALL	DESEL
 	XOR	A
 	RET
+	ASSERT	$ <= TABLE

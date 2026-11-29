@@ -23,7 +23,11 @@
 BDOS	EQU	0005h
 HSTBUF	EQU	0FE00h
 D_INIT	EQU	0000h			; the driver's entries, in page 4 (at 0000h in screen mode)
-D_READ	EQU	0003h
+D_RAW	EQU	0009h			; the card's own sector BC:DE
+TABLE4	EQU	0300h			; the driver's run table (drv.z80), and its runs
+RUNS4	EQU	0340h
+RUNS4END EQU	4000h
+MAXRUNS	EQU	1024			; a drive's, in RUNBUF
 NCARD	EQU	14
 CFGMAX	EQU	16			; CPM.CFG: records read at most (2K)
 
@@ -70,17 +74,23 @@ ST1:	LD	HL,(0001h)		; WBOOT's entry, BIOS + 3; XBIOS is the 18th, BIOS + 51
 	LD	B,4*NCARD
 	CALL	ZEROB
 
-	LD	HL,DRV			; the driver into page 4
-	LD	DE,DRVLEN
-	LD	A,D
-	OR	E
-	JP	Z,NOTOURS
-	EX	DE,HL
-	LD	B,H
-	LD	C,L			; BC = its length (under 512)
-	LD	HL,D_INIT		; HL = where, DE = from
+	LD	HL,D_INIT		; the driver into page 4, 512 bytes at a time (XPUT goes through HSTBUF)
+	LD	DE,DRV
+	LD	BC,512
 	LD	A,1
 	CALL	XBV
+	LD	HL,D_INIT+512
+	LD	DE,DRV+512
+	LD	BC,DRVLEN-512
+	LD	A,1
+	CALL	XBV
+	LD	HL,TABLE4		; no runs for any drive yet
+	LD	DE,ZEROS
+	LD	BC,4*NCARD
+	LD	A,1
+	CALL	XBV
+	LD	HL,RUNS4
+	LD	(RUNP4),HL
 	LD	HL,D_INIT		; the card woken
 	LD	A,2
 	CALL	XBV
@@ -873,24 +883,6 @@ OD1:	LD	A,(FATTR)
 	CALL	ISZERO
 	LD	DE,M_NOTP3D
 	JP	Z,SAYIT
-	LD	HL,FCLUS		; in one piece?
-	LD	DE,CLUS
-	LD	BC,4
-	LDIR
-OD2:	CALL	FATNEXT
-	JR	Z,OD3
-	CP	1
-	JR	Z,OD4			; the end: one piece
-	LD	DE,M_CARDERR
-	JP	SAYIT
-OD3:	LD	HL,CLUS
-	CALL	INC32
-	LD	HL,CLUS
-	LD	DE,NXT
-	CALL	EQ32
-	LD	DE,M_PIECES
-	JP	NZ,SAYIT
-	JR	OD2
 OD4:	LD	A,(NMOUNT)		; another drive on the same file?
 	OR	A
 	JR	Z,OD6
@@ -1045,7 +1037,7 @@ OD11:	LD	(IX+0),A
 	LD	IX,(DPBA)
 	LD	(IX+11),0
 	LD	(IX+12),0
-	LD	A,(DRVL)		; CDPH and CBASE for its letter
+	LD	A,(DRVL)		; CDPH for its letter, and the driver's runs
 	SUB	'C'
 	PUSH	AF
 	ADD	A,A
@@ -1057,19 +1049,23 @@ OD11:	LD	(IX+0),A
 	LD	(HL),E
 	INC	HL
 	LD	(HL),D
-	LD	HL,TMPL			; its tracks start a sector past the header
-	CALL	INC32
 	POP	AF
-	ADD	A,A
+	PUSH	AF
+	CALL	RUNSOUT			; its clusters, wherever they are, as runs for the driver
+	POP	BC
+	JR	Z,ODRUNS
+	LD	A,B			; they didn't fit: no drive after all
 	ADD	A,A
 	LD	E,A
 	LD	D,0
-	LD	HL,(CBASE)
+	LD	HL,(CDPH)
 	ADD	HL,DE
-	EX	DE,HL
-	LD	HL,TMPL
-	LD	BC,4
-	LDIR
+	XOR	A
+	LD	(HL),A
+	INC	HL
+	LD	(HL),A
+	RET
+ODRUNS:
 	LD	A,(NMOUNT)		; its first cluster kept, to catch a file named twice
 	ADD	A,A
 	ADD	A,A
@@ -1092,6 +1088,144 @@ OD11:	LD	(IX+0),A
 	JP	PRMSG
 ODTWICE:
 	LD	DE,M_TWICE
+	JP	SAYIT
+; FCLUS's chain as runs of sectors (8 bytes: the image's sector, the card's, how many) into RUNBUF, then to the
+; driver's table in page 4 for drive A (0-13); Z if it all went, NZ (said) if not
+RUNSOUT:
+	LD	(RUNDRV),A
+	LD	HL,RUNBUF
+	LD	(RUNPTR),HL
+	LD	HL,0
+	LD	(NRUNS),HL
+	LD	(ISEC),HL
+	LD	HL,FCLUS
+	LD	DE,CLUS
+	LD	BC,4
+	LDIR
+RBNEW:	LD	HL,(NRUNS)
+	LD	DE,MAXRUNS
+	OR	A
+	SBC	HL,DE
+	LD	DE,M_MANY
+	JP	NC,SAYITNZ
+	LD	HL,(NRUNS)
+	INC	HL
+	LD	(NRUNS),HL
+	CALL	C2L
+	LD	IX,(RUNPTR)
+	LD	HL,(ISEC)
+	LD	(IX+0),L
+	LD	(IX+1),H
+	LD	HL,(TMPL)
+	LD	(IX+2),L
+	LD	(IX+3),H
+	LD	HL,(TMPL+2)
+	LD	(IX+4),L
+	LD	(IX+5),H
+	XOR	A
+	LD	(IX+6),A
+	LD	(IX+7),A
+RBCL:	LD	IX,(RUNPTR)		; (the driver may use IX: reloaded after every card read)
+	LD	A,(SPC)
+	LD	E,A
+	LD	D,0
+	LD	L,(IX+6)
+	LD	H,(IX+7)
+	ADD	HL,DE
+	LD	(IX+6),L
+	LD	(IX+7),H
+	LD	HL,(ISEC)
+	ADD	HL,DE
+	LD	(ISEC),HL
+	CALL	FATNEXT
+	JR	Z,RBNXT
+	CP	1
+	JR	Z,RBEND
+	LD	DE,M_CARDERR
+	JP	SAYITNZ
+RBNXT:	LD	HL,CLUS
+	CALL	INC32
+	LD	HL,CLUS
+	LD	DE,NXT
+	CALL	EQ32
+	JR	Z,RBCL			; the next cluster follows on: the same run
+	LD	HL,NXT			; a new run, at NXT
+	LD	DE,CLUS
+	LD	BC,4
+	LDIR
+	LD	IX,(RUNPTR)
+	LD	DE,8
+	ADD	IX,DE
+	LD	(RUNPTR),IX
+	JP	RBNEW
+RBEND:	LD	HL,(NRUNS)		; room in page 4?
+	ADD	HL,HL
+	ADD	HL,HL
+	ADD	HL,HL
+	LD	(RUNLEN),HL
+	LD	DE,(RUNP4)
+	ADD	HL,DE
+	LD	DE,RUNS4END+1
+	OR	A
+	SBC	HL,DE
+	LD	DE,M_NOROOM
+	JP	NC,SAYITNZ
+	LD	HL,RUNBUF		; out, 512 at a time
+	LD	(RUNSRC),HL
+	LD	HL,(RUNP4)
+	LD	(RUNDST),HL
+RBOUT:	LD	HL,(RUNLEN)
+	LD	A,H
+	OR	L
+	JR	Z,RBIDX
+	LD	DE,512
+	OR	A
+	SBC	HL,DE
+	JR	NC,RBO1
+	ADD	HL,DE
+	LD	D,H
+	LD	E,L
+	LD	HL,0
+RBO1:	LD	(RUNLEN),HL
+	LD	B,D
+	LD	C,E
+	PUSH	BC
+	LD	DE,(RUNSRC)
+	LD	HL,(RUNDST)
+	LD	A,1
+	CALL	XBV
+	POP	BC
+	LD	HL,(RUNSRC)
+	ADD	HL,BC
+	LD	(RUNSRC),HL
+	LD	HL,(RUNDST)
+	ADD	HL,BC
+	LD	(RUNDST),HL
+	JR	RBOUT
+RBIDX:	LD	HL,(RUNP4)		; the table: where its runs are, and how many
+	LD	(IDX4),HL
+	LD	HL,(NRUNS)
+	LD	(IDX4+2),HL
+	LD	A,(RUNDRV)
+	ADD	A,A
+	ADD	A,A
+	LD	E,A
+	LD	D,0
+	LD	HL,TABLE4
+	ADD	HL,DE
+	LD	DE,IDX4
+	LD	BC,4
+	LD	A,1
+	CALL	XBV
+	LD	HL,(RUNDST)
+	LD	(RUNP4),HL
+	XOR	A
+	RET
+SAYITNZ:
+	CALL	SAYIT
+	OR	1
+	RET
+
 ; DE = what's wrong with the drive: "C: /CPM/X.P3D: <it>"
 SAYIT:	PUSH	DE
 	CALL	DRVPATH
@@ -1148,7 +1282,7 @@ RDTO:	PUSH	DE
 	LD	C,(HL)
 	INC	HL
 	LD	B,(HL)
-	LD	HL,D_READ
+	LD	HL,D_RAW
 	LD	A,2
 	CALL	XBV
 	POP	DE
@@ -1271,6 +1405,7 @@ M_ISDIR:
 	DEFB	': a directory, not a .P3D.', 13, 10, '$'
 M_PIECES:
 	DEFB	': in pieces. Copy it to a fresh card, or defragment it.', 13, 10, '$'
+M_MANY:	DEFB	': in more pieces than CARD can follow.', 13, 10, '$'
 M_TWICE:
 	DEFB	': already a drive.', 13, 10, '$'
 M_NOTP3D:
@@ -1294,9 +1429,20 @@ CFGFCB:	DEFB	1, 'CPM     CFG'
 
 DRV:	INCBIN	"build/drv.bin"
 DRVLEN	EQU	$-DRV
+	ASSERT	DRVLEN > 512 && DRVLEN <= 1024
 
 ; -- variables (DEFS: zero in the file) -----------------------------------------------------
 QUIET:	DEFB	0
+RUNDRV:	DEFB	0
+RUNPTR:	DEFW	0
+NRUNS:	DEFW	0
+ISEC:	DEFW	0
+RUNLEN:	DEFW	0
+RUNSRC:	DEFW	0
+RUNDST:	DEFW	0
+RUNP4:	DEFW	0
+IDX4:	DEFS	4
+ZEROS:	DEFS	4*NCARD
 DEFLT:	DEFB	0
 NENT:	DEFB	0
 NMOUNT:	DEFB	0
@@ -1350,3 +1496,4 @@ STACK:
 SECBUF	EQU	$			; 512, past the file's end
 FATBUF	EQU	SECBUF+512
 CFGBUF	EQU	FATBUF+512		; CFGMAX x 128 + 1
+RUNBUF	EQU	CFGBUF+CFGMAX*128+2	; MAXRUNS x 8

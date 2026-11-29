@@ -274,6 +274,7 @@ def card(where, images, fat32=False, size_mb=40, pieces=None, shared=None):
     host = Path(where) / 'host'
     for path, data in images.items():
         if pieces and path in pieces:
+            (host / path).parent.mkdir(parents=True, exist_ok=True)
             continue
         f = host / path
         f.parent.mkdir(parents=True, exist_ok=True)
@@ -408,6 +409,20 @@ class CardShapes(unittest.TestCase):
         self.assertIn('C: /CPM/C.P3D, 4 MB', cpmrun.screen(zx))
         self.assertIn(HELLO_TXT.decode().strip(), command(zx, 'type c:hello.txt'))
 
+    def test_a_fragmented_image(self):
+        """A .p3d in three pieces on the card (as a Mac's copy can leave it, Melissa found on the PYNQ): CARD
+        follows its clusters, and PIP reads a 400K file across the breaks and writes a copy across them."""
+        data = bytes((i * 131 + (i >> 8)) & 0xFF for i in range(400000))
+        t = tempfile.TemporaryDirectory()
+        self.addCleanup(t.cleanup)
+        img = card(t.name, {'CPM/C.P3D': p3d(1, [('BIG.BIN', data)]).data}, pieces={'CPM/C.P3D': 3})
+        d, _ = build.disk()
+        zx = cpmrun.boot(d.to_edsk(), frames=900, card=str(img))
+        self.assertIn('C: /CPM/C.P3D, 1 MB', cpmrun.screen(zx))
+        command(zx, 'pip c:copy.bin=c:big.bin', most=4000)
+        got = mkp3d.Image(mkfat_read(img, '/CPM/C.P3D')).get('COPY.BIN')
+        self.assertEqual(got[:len(data)], data)
+
     def test_a_shared_card(self):
         """The PYNQ's card: an MBR whose partition 1 is the +3e's (type 7Fh) and partition 2 the FAT."""
         t = tempfile.TemporaryDirectory()
@@ -448,7 +463,7 @@ class CardShapes(unittest.TestCase):
         for line in ('D: /cpm/sub/work.p3d, 2 MB',
                      'E: /CPM/NONE.P3D: not on the card.',
                      'F: /CPM/BIG.P3D: over 8 MB',
-                     'G: /CPM/BITS.P3D: in pieces.',
+                     'G: /CPM/BITS.P3D, 1 MB',
                      'H: /CPM/JUNK.P3D: not a .P3D',
                      'I: /CPM/SUB/WORK.P3D: already a drive.',
                      'J: /CPM/TOOLONGNAME.P3D: not an 8.3 path.',
