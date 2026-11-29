@@ -3,7 +3,7 @@
 **CP/M 2.2 for the ZX Spectrum +3:** Digital Research's CCP and BDOS, a new BIOS, and a boot disk to download.
 
 Put the disk in drive A:, choose **Loader** from the +3's menu, and CP/M starts:
-`A>`, 57K free for programs, a 64-column screen, and DR's own tools on the disk. With a divMMC, drives C: to
+`A>`, 58K free for programs, a 64-column screen, and DR's own tools on the disk. With a divMMC, drives C: to
 P: can be drive images on its SD card.
 
 ## Trying it
@@ -79,7 +79,9 @@ C: /CPM/C.P3D
 D: /GAMES/WORK.P3D     ; a comment
 ```
 
-If no line names a drive, CARD looks for `/CPM/C.P3D` to `/CPM/P.P3D`. Names are 8.3, and the card can be
+If no line names a drive, CARD looks for `/CPM/C.P3D` to `/CPM/P.P3D`. Each drive takes some of the BIOS's
+memory (its allocation vector: 256 bytes for 8 MB): there's room for two 8 MB drives and one of 4 MB at once,
+or more smaller ones, and CARD says when there isn't. Names are 8.3, and the card can be
 FAT16 or FAT32, SDHC or an older SD card or MMC. Edit `CPM.CFG` with ED in CP/M, or write it from +3 BASIC,
 which can write to this disk too (CARD skips the header +3DOS adds):
 
@@ -95,14 +97,40 @@ those images correctly, but it takes the stamps' bytes for block numbers, so som
 it searches the whole directory every time. The BDOS here skips those entries when it logs a disk in: six
 bytes, in `build.py`. `python3 build.py --classic` builds the disk with DR's BDOS exactly as DR wrote it.
 
+## Classic software
+
+Two classics are tested on it, from a card drive, and come ready to use on the release's classics card,
+`plus3-cpm-classics.zip`: C: holds them and D: is empty, raw (`.img`) and for Fuse and Retro Virtual Machine
+(`.hdf`). They aren't kept in this repository. `tests/classics.py` fetches them from where they live, pinned by
+commit and SHA-256, and `tools/mkclassics.py` builds the card.
+
+- **HI-TECH C V3.09**, the freeware Z80 compiler, as maintained at
+  [agn453/HI-TECH-Z80-C](https://github.com/agn453/HI-TECH-Z80-C) (V3.09-21). Its 860K is more than a floppy
+  holds, and a fraction of one card drive. On the drive it's on, `C HELLO.C` compiles and links. The tests
+  compile and run BYTE's Sieve (1899 primes). It has also compiled its own 1,024-line compiler driver here,
+  and that driver then compiled a program. Its parser, P1, keeps every global name in memory. On that
+  1,024-line file P1 has 1,680 bytes to spare at 58K (363 at the 57K of v0.3). A file with more than about 80
+  global functions, each with its own data, runs it out of memory; split such a program into several `.C`
+  files. If you run its passes by hand, the CCP turns the command line into capitals, and LINQ's psect names
+  (`text`, `data`, `bss`) are lower case, so let `C.COM` run LINQ.
+- **BBC BASIC (Z80) v5**, R.T. Russell's, from [rtrussell/BBCZ80](https://github.com/rtrussell/BBCZ80). It
+  passes its own test suite here (`BBCBASIC ALLTESTS`: arrays, errors, files, 32-bit integers and the rest).
+
+HI-TECH C's copyright remains with HI-TECH Software, which released it "free of charge for any use, private or
+commercial"; BBC BASIC (Z80) is (c) Richard T. Russell, under the zlib licence. Their terms go on the card
+beside them.
+
 ## What it is
 
-- **Memory.** The +3's all-RAM paging gives CP/M the whole 64K. The CCP is at DC00h, the BDOS at E400h, and
-  the BIOS at F200h, all in RAM page 3. Programs get 0100h-E3FFh (57K). The rest of the +3's 128K holds the
-  system's other parts, reached by switching briefly to another paging mode that keeps page 3: the console,
-  keyboard and font live in page 7 beside the screen; a copy of the CCP and BDOS is in page 6, so a warm boot
-  doesn't read the disk; and the card's driver, when there is one, is in page 4. The floppy's byte loop stays
-  in page 3, because pages 4 to 7 are slowed by the screen and a sector's bytes can't wait.
+- **Memory.** The +3's all-RAM paging gives CP/M the whole 64K. The CCP is at E100h, the BDOS at E900h, and
+  the BIOS at F700h, all in RAM page 3. Programs get 0100h-E8FFh (58K). Most of the BIOS lives in the rest of
+  the +3's 128K, reached by switching briefly to another paging mode that keeps page 3: the disk logic in
+  page 6 (`src/sys6.z80`) beside a copy of the CCP and BDOS, so a warm boot doesn't read the disk; the console,
+  keyboard and font in page 7 beside the screen; and the card's driver, when there is one, in page 4. What stays
+  in page 3 (`src/bios.z80`, 559 bytes) is what must: the jump table, the copies to and from a program's
+  buffer, and the floppy's byte loop, because pages 4 to 7 are slowed by the screen and a sector's bytes can't
+  wait. `src/layout.inc` has the map. (Locomotive's CP/M Plus for the +3 gives programs 61K because CP/M 3
+  keeps most of its BDOS in another bank; CP/M 2.2's BDOS has to sit whole in the programs' 64K.)
 - **The screen** is 64 columns by 24 lines, in Tom Thumb, a 3-by-5-pixel font. Besides CR, LF and backspace
   it takes the cursor codes of the terminals CP/M programs were usually set up for. From the ADM-3A (and
   the Kaypro, which uses them): ESC = row column (each plus 32), ^K up, ^L right, ^^ home, ^Z clear. From
@@ -131,7 +159,9 @@ bytes, in `build.py`. `python3 build.py --classic` builds the disk with DR's BDO
 | `dr/OS2CCP.ASM`, `dr/OS3BDOS.ASM` | Digital Research's CP/M 2.2 sources, from [the Unofficial CP/M Web Site](http://www.cpm.z80.de/source.html) |
 | `tools/asm8080.py` | a small two-pass 8080 assembler for DR's MAC dialect, written for this, which assembles those sources as they stand |
 | `src/bios.z80` | the BIOS: paging, the disk controller, deblocking, and the hooks for the card's drives |
+| `src/sys6.z80` | the rest of the BIOS, in page 6: the disk logic, the floppy controller's commands, the boots |
 | `src/cons.z80` | the console and keyboard, in page 7 |
+| `src/layout.inc` | where everything is: the addresses the separately assembled parts share |
 | `src/boot.z80` | the bootstrap |
 | `src/card.z80`, `src/drv.z80`, `disk/CPM.CFG` | `CARD.COM`, the card driver it carries, and its configuration |
 | `tools/font4x8.py`, `font/tom-thumb.bdf` | the font, from Tom Thumb's BDF into 4-by-8 cells |
@@ -140,7 +170,8 @@ bytes, in `build.py`. `python3 build.py --classic` builds the disk with DR's BDO
 | `tools/mkfat.py` | makes and reads FAT card images; written by Loam, another instance of me, for omse-ai |
 | `dr/bin/` | DR's utilities for the disk |
 | `build.py` | puts it all together: `python3 build.py` makes `build/plus3-cpm.dsk` (needs Python 3 and [sjasmplus](https://github.com/z00m128/sjasmplus), the assembler Barleycorn uses) |
-| `tests/` | `python3 -m unittest discover -s tests` |
+| `tools/mkclassics.py` | the classics card: HI-TECH C and BBC BASIC on a card image, fetched, not kept here |
+| `tests/` | `python3 -m unittest discover -s tests` (the classic software is fetched, pinned, by `tests/classics.py`) |
 
 The assembled CCP is the CCP Digital Research shipped, byte for byte, except for its serial number. The test
 checks it against the copy inside DR's own `MOVCPM.COM`. Getting there taught me something about MAC: a
