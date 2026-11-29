@@ -31,10 +31,11 @@ RETRIES	EQU	10
 	INCLUDE	"build/conslen.inc"	; CONSLEN, from build.py: the console module's size
 CONSORG	EQU	5B00h			; cons.z80, in page 7 just past the screen; its entries:
 M_PUTCH	EQU	CONSORG
-M_CURSOR EQU	CONSORG+3
+M_CURON	EQU	CONSORG+3
 M_CLRSCR EQU	CONSORG+6
 M_KSTAT	EQU	CONSORG+9
 M_KGET	EQU	CONSORG+12
+M_CUROFF EQU	CONSORG+15
 NCARD	EQU	14			; drives C: to P: can be on a card: a driver CARD.COM puts in page 4
 D_READ	EQU	0003h			; its entries (in screen mode, page 4 is at 0000h): BC:DE = the card's
 D_WRITE	EQU	0006h			; sector, the data in HSTBUF; A = 0 if it worked
@@ -230,7 +231,7 @@ CONOUT:	LD	HL,M_PUTCH		; C = the character
 CONST:	LD	HL,M_KSTAT		; A = FFh if a key is waiting
 	JP	SCRCALL
 
-CONIN:	LD	HL,M_CURSOR		; show the cursor while waiting
+CONIN:	LD	HL,M_CURON		; show the cursor while waiting
 	CALL	SCRCALL
 CIN1:	LD	HL,M_KGET
 	CALL	SCRCALL
@@ -239,7 +240,7 @@ CIN1:	LD	HL,M_KGET
 	CALL	IDLETICK
 	JR	CIN1
 CIN2:	PUSH	AF
-	LD	HL,M_CURSOR		; and take it away
+	LD	HL,M_CUROFF		; and take it away
 	CALL	SCRCALL
 	POP	AF
 	RET

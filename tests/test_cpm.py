@@ -34,6 +34,13 @@ class Assembled(unittest.TestCase):
         self.assertEqual(a.symbols['BIOS'], 0xF200)
 
 
+def poll_com():
+    """Prints Wait> (BDOS 9), polls BDOS 11 until a key is down, reads it with echo (BDOS 1), and returns."""
+    return bytes([0x11, 0x16, 0x01, 0x0E, 0x09, 0xCD, 0x05, 0x00,      # LD DE,msg / LD C,9 / CALL 5
+                  0x0E, 0x0B, 0xCD, 0x05, 0x00, 0xB7, 0x28, 0xF8,      # loop: LD C,11 / CALL 5 / OR A / JR Z,loop
+                  0x0E, 0x01, 0xCD, 0x05, 0x00, 0xC9]) + b'Wait>$'    # LD C,1 / CALL 5 / RET
+
+
 def cursor_com():
     """A program that writes a string through BDOS function 2: text placed with the ADM-3A's and VT52's cursor
     codes, ^^ home, ^X and ESC K to clear a line's tail, ^K up and ^L right."""
@@ -62,7 +69,9 @@ class OnAPlus3(unittest.TestCase):
         cursor = Path(build.BUILD) / 'CURSOR.COM'
         cursor.parent.mkdir(exist_ok=True)
         cursor.write_bytes(cursor_com())
-        d, _ = build.disk([cursor])
+        poll = Path(build.BUILD) / 'POLL.COM'
+        poll.write_bytes(poll_com())
+        d, _ = build.disk([cursor, poll])
         cls.free = d.free_k()
         cls.zx = cpmrun.boot(d.to_edsk())
 
@@ -121,6 +130,19 @@ class OnAPlus3(unittest.TestCase):
         zx.tap('ENTER')
         self.until('A>#')
         self.assertIn('A>dir\nA: ', cpmrun.screen(zx))       # typed whole, and run
+
+    def test_7_the_cursor_shows_while_a_program_polls(self):
+        """A program that polls with CONST (as BBC BASIC does at its prompt) instead of waiting in CONIN still
+        gets a cursor, once it has polled a while with nothing printed."""
+        cpmrun.type_line(self.zx, 'poll')
+        for _ in range(200):
+            self.zx.run(5)
+            if cpmrun.screen(self.zx).rstrip().endswith('Wait>#'):
+                break
+        self.assertTrue(cpmrun.screen(self.zx).rstrip().endswith('Wait>#'), cpmrun.screen(self.zx)[-80:])
+        cpmrun.type_line(self.zx, 'x', enter=False)
+        self.until('A>#')
+        self.assertIn('Wait>x', cpmrun.screen(self.zx))
 
     def test_4_pip_copies(self):
         self.run_command('pip copy.com=hello.com')

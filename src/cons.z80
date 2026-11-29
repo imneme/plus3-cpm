@@ -8,16 +8,23 @@
 
 	ORG	5B00h
 	JP	PUTCH			; 5B00h: C = a character for the screen
-	JP	CURSOR			; 5B03h: the cursor's cell inverted (call twice to take it away)
+	JP	CURON			; 5B03h: the cursor shown, if it isn't already
 	JP	CLRSCR			; 5B06h: the screen cleared, the cursor home
 	JP	KSTAT			; 5B09h: A = FFh if a key is waiting, else 0
 	JP	KGET			; 5B0Ch: A = the key waiting (taken), or 0
+	JP	CUROFF			; 5B0Fh: the cursor taken away, if it's showing
+
+IDLEPOLLS EQU	50			; KSTATs with nothing typed and nothing printed between them: then the
+					; cursor shows, for programs that poll the keyboard instead of waiting
 
 ; -- the console: 64 x 24 on page 7's screen ---------------------------------------
 ; Control codes: CR, LF, BS; the ADM-3A's (and Kaypro's) ^K up, ^L right, ^^ home, ^Z clear, ESC = row
 ; col (each + 32); the Kaypro's ^X clear to end of line, ^W to end of screen; and the VT52's ESC A B C D
 ; (up down right left), ESC H home, ESC J and ESC K (clear to end of screen, of line), ESC Y row col.
-PUTCH:	LD	A,(ESCST)
+PUTCH:	XOR	A			; output: not idle, and the cursor out of the way first
+	LD	(POLLS),A
+	CALL	CUROFF
+	LD	A,(ESCST)
 	OR	A
 	JP	NZ,ESCSEQ
 	LD	A,C
@@ -317,6 +324,7 @@ CLRSCR:	LD	HL,4000h
 	XOR	A
 	LD	(CURX),A
 	LD	(CURY),A
+	LD	(CURVIS),A
 	RET
 
 ; -- the keyboard ---------------------------------------------------------------
@@ -326,8 +334,36 @@ KSTAT:	LD	A,(KBUF)
 	CALL	POLLKEY
 	LD	A,(KBUF)
 	OR	A
-	RET	Z
+	JR	NZ,KST1
+	LD	A,(POLLS)		; nothing waiting: count the polls, and show the cursor at IDLEPOLLS
+	CP	IDLEPOLLS
+	JR	NC,KST0
+	INC	A
+	LD	(POLLS),A
+	CP	IDLEPOLLS
+	CALL	Z,CURON
+KST0:	XOR	A
+	RET
 KST1:	LD	A,0FFh
+	RET
+
+CURON:	LD	A,(CURVIS)		; BC kept: PUTCH's character is in C
+	OR	A
+	RET	NZ
+	PUSH	BC
+	CALL	CURSOR
+	POP	BC
+	LD	A,1
+	LD	(CURVIS),A
+	RET
+CUROFF:	LD	A,(CURVIS)
+	OR	A
+	RET	Z
+	PUSH	BC
+	CALL	CURSOR
+	POP	BC
+	XOR	A
+	LD	(CURVIS),A
 	RET
 
 KGET:	LD	A,(KBUF)
@@ -510,4 +546,6 @@ KHELD:	DEFB	0FFh
 KLAST:	DEFB	0FFh
 KLASTS:	DEFB	0
 CAPSLK:	DEFB	0
+CURVIS:	DEFB	0			; the cursor drawn?
+POLLS:	DEFB	0			; KSTATs since the last output or key
 CONSEND:
