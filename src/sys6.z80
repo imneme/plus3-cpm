@@ -1,0 +1,591 @@
+; sys6.z80: plus3-cpm's BIOS, the part that lives in RAM page 6 (at A200h, seen in screen mode).
+;
+; Written by Fern (Speccy-Zone), 28 November 2026. The resident BIOS (bios.z80) stays small in page 3, so the
+; BDOS can sit higher and programs get 58K; it calls these entries through SCRCALL, in screen mode, where page 3
+; (the variables, the host buffer), page 4 (the card's driver) and page 7 (the console) are all in reach, so
+; nothing here goes through SCRCALL itself. What can't move stays resident: the jump table, the floppy's data
+; loops (page 6 is contended, and a sector's bytes can't wait), the copies to and from a program's buffer (which
+; only run mode shows), and page zero.
+
+	INCLUDE	"src/layout.inc"
+	INCLUDE	"build/opts.inc"	; DIAG, from build.py
+IDLEMAX	EQU	20000			; CONIN polls without a key before the motor goes off (a few seconds)
+RETRIES	EQU	10
+
+	ORG	P6ORG
+	JP	BOOT6
+	JP	WBOOT6
+	JP	SELDSK
+	JP	HOME
+	JP	RWPREP
+	JP	WTHRU
+	JP	XFLUSH
+	JP	XCOPY
+
+	IF	DIAG
+SIGNON:	DEFB	'plus3-cpm DIAGNOSTIC: disk errors print [cmd ST0 ST1 ST2 C H R N]', 13, 10, 0
+	ELSE
+SIGNON:	DEFB	'omse-ai +3 CP/M 2.2 (58K): CCP and BDOS by Digital Research,', 13, 10
+	DEFB	'BIOS by Fern. Font: Tom Thumb.', 13, 10, 0
+	ENDIF
+
+; -- the cold boot: on the bootstrap's stack, in screen mode -------------------------------
+BOOT6:	LD	HL,DATA			; the data zeroed, then what isn't zero
+	LD	DE,DATA+1
+	LD	BC,HSTBUF-DATA-1
+	LD	(HL),0
+	LDIR
+	LD	A,08h			; the bootstrap left the motor running
+	LD	(MOTOR),A
+	LD	A,SCRMAP
+	LD	(CURMAP),A
+	LD	A,0FFh			; the heads' tracks unknown: the first seek recalibrates
+	LD	(CURTRK),A
+	LD	(CURTRK1),A
+	LD	HL,0080h
+	LD	(DMAADR),HL
+	LD	HL,36
+	LD	(CURSPT),HL
+	LD	A,8
+	LD	(CURBLK),A
+	LD	HL,IDLEMAX
+	LD	(IDLE),HL
+	LD	A,1
+	LD	(COLD),A
+	LD	A,08h			; show page 7's screen
+	LD	BC,P7FFD
+	OUT	(C),A
+	LD	A,7
+	OUT	(0FEh),A		; a white border
+	CALL	M_CLRSCR
+	LD	HL,SIGNON
+BOOT61:	LD	A,(HL)
+	OR	A
+	JR	Z,BOOT62
+	PUSH	HL
+	LD	C,A
+	CALL	M_PUTCH
+	POP	HL
+	INC	HL
+	JR	BOOT61
+BOOT62:	LD	A,03h			; Specify: SRT A (12 ms a step at 4 MHz), HUT F, HLT 1, non-DMA (as +3DOS)
+	CALL	FDCOUT
+	LD	A,0AFh
+	CALL	FDCOUT
+	LD	A,03h
+	CALL	FDCOUT
+	LD	A,04h			; Sense Drive Status, unit 1 (the motor has been running since the bootstrap)
+	CALL	FDCOUT
+	LD	A,1
+	CALL	FDCOUT
+	CALL	FDCRES
+	LD	A,(RESBUF)
+	AND	60h
+	LD	(BPRES),A
+	RET
+
+; -- the warm boot's work: a sector waiting written out, and the CCP and BDOS back from their copy -----
+WBOOT6:	LD	A,(HSTWRT)
+	OR	A
+	CALL	NZ,WRITEHST
+	XOR	A
+	LD	(HSTACT),A
+	LD	(UNACNT),A
+	LD	HL,SHADOW
+	LD	DE,CCP
+	LD	BC,CPMLEN
+	LDIR
+	RET
+
+JPHL6:	JP	(HL)
+
+; -- the disk, as CP/M sees it: 128-byte records, deblocked into 512-byte sectors (DR's DEBLOCK.ASM) ----
+SELDSK:	LD	HL,0
+	LD	A,C
+	CP	2+NCARD
+	RET	NC
+	CP	2
+	JR	NC,SELCRD
+	OR	A
+	JR	Z,SEL0
+	LD	A,(BPRES)
+	OR	A
+	RET	Z			; no drive B: a select error
+	LD	A,1
+	LD	(SEKDSK),A
+	LD	HL,DPH1
+	JR	SELDPB
+SEL0:	LD	(SEKDSK),A
+	LD	HL,DPH0
+	JR	SELDPB
+SELCRD:	SUB	2			; C: to P:: whatever CARD.COM put in CDPH (0: no drive, a select error)
+	ADD	A,A
+	LD	E,A
+	LD	D,0
+	LD	HL,CDPH
+	ADD	HL,DE
+	LD	A,(HL)
+	INC	HL
+	LD	H,(HL)
+	LD	L,A
+	OR	H
+	RET	Z
+	LD	A,C
+	LD	(SEKDSK),A
+SELDPB:	PUSH	HL			; HL = the DPH: its DPB's records a track and a block, for the deblocking
+	LD	DE,10
+	ADD	HL,DE
+	LD	A,(HL)
+	INC	HL
+	LD	H,(HL)
+	LD	L,A
+	LD	E,(HL)
+	INC	HL
+	LD	D,(HL)
+	LD	(CURSPT),DE
+	INC	HL
+	INC	HL
+	LD	A,(HL)			; BLM
+	INC	A
+	LD	(CURBLK),A
+	POP	HL
+	RET
+
+
+HOME:	LD	A,(HSTWRT)
+	OR	A
+	JR	NZ,HOME1
+	LD	(HSTACT),A
+HOME1:	LD	BC,0
+	LD	(SEKTRK),BC
+	RET
+
+; READ and WRITE's bookkeeping (the resident BIOS set READOP, and WRTYPE for a write, and does the copy
+; after): the host sector the record is in made the one in HSTBUF, read in if it has to be; HL = the
+; record's place in it, ERFLAG set if a read or write failed
+RWPREP:	LD	A,(READOP)
+	OR	A
+	JR	Z,WRPREP
+	XOR	A			; a read
+	LD	(UNACNT),A
+	INC	A
+	LD	(RSFLAG),A
+	LD	A,2			; treat as an unallocated write: no pre-read wanted by the write logic
+	LD	(WRTYPE),A
+	JR	RWOPER
+WRPREP:	LD	A,(WRTYPE)		; a write
+	CP	2			; a write to an unallocated block
+	JR	NZ,CHKUNA
+	LD	A,(CURBLK)		; records a block
+	LD	(UNACNT),A
+	LD	A,(SEKDSK)
+	LD	(UNADSK),A
+	LD	HL,(SEKTRK)
+	LD	(UNATRK),HL
+	LD	HL,(SEKSEC)
+	LD	(UNASEC),HL
+CHKUNA:	LD	A,(UNACNT)
+	OR	A
+	JR	Z,ALLOC
+	DEC	A
+	LD	(UNACNT),A
+	LD	A,(SEKDSK)
+	LD	HL,UNADSK
+	CP	(HL)
+	JR	NZ,ALLOC
+	LD	HL,(UNATRK)
+	LD	DE,(SEKTRK)
+	OR	A
+	SBC	HL,DE
+	JR	NZ,ALLOC
+	LD	HL,(UNASEC)
+	LD	DE,(SEKSEC)
+	OR	A
+	SBC	HL,DE
+	JR	NZ,ALLOC
+	ADD	HL,DE			; still in the unallocated block: on to its next record
+	INC	HL
+	LD	DE,(CURSPT)
+	OR	A
+	SBC	HL,DE
+	JR	C,NOOVF1
+	LD	(UNASEC),HL		; past the track's last: record 0 of the next
+	LD	HL,(UNATRK)
+	INC	HL
+	LD	(UNATRK),HL
+	JR	NOOVF
+NOOVF1:	ADD	HL,DE
+	LD	(UNASEC),HL
+NOOVF:	XOR	A			; no need to read the sector first
+	LD	(RSFLAG),A
+	JR	RWOPER
+ALLOC:	XOR	A
+	LD	(UNACNT),A
+	INC	A
+	LD	(RSFLAG),A
+RWOPER:	XOR	A
+	LD	(ERFLAG),A
+	LD	HL,(SEKSEC)		; the host sector: the record / 4
+	SRL	H
+	RR	L
+	SRL	H
+	RR	L
+	LD	A,L
+	LD	(SEKHST),A
+	LD	HL,HSTACT
+	LD	A,(HL)
+	LD	(HL),1
+	OR	A
+	JR	Z,FILHST
+	LD	A,(SEKDSK)
+	LD	HL,HSTDSK
+	CP	(HL)
+	JR	NZ,NOMATCH
+	LD	HL,(HSTTRK)
+	LD	DE,(SEKTRK)
+	OR	A
+	SBC	HL,DE
+	JR	NZ,NOMATCH
+	LD	A,(SEKHST)
+	LD	HL,HSTSEC
+	CP	(HL)
+	JR	Z,MATCH
+NOMATCH:
+	LD	A,(HSTWRT)
+	OR	A
+	CALL	NZ,WRITEHST
+FILHST:	LD	A,(SEKDSK)
+	LD	(HSTDSK),A
+	LD	HL,(SEKTRK)
+	LD	(HSTTRK),HL
+	LD	A,(SEKHST)
+	LD	(HSTSEC),A
+	LD	A,(RSFLAG)
+	OR	A
+	CALL	NZ,READHST
+	XOR	A
+	LD	(HSTWRT),A
+MATCH:	LD	A,(SEKSEC)		; the record's place in the host buffer
+	AND	3
+	LD	L,0
+	SRL	A
+	RR	L
+	LD	H,A
+	LD	DE,HSTBUF
+	ADD	HL,DE
+	RET
+
+; a directory write goes to the disk now (unless the record couldn't be read in)
+WTHRU:	LD	A,(ERFLAG)
+	OR	A
+	RET	NZ
+	XOR	A
+	LD	(HSTWRT),A
+	JP	WRITEHST
+
+XFLUSH:	LD	A,(HSTWRT)
+	OR	A
+	CALL	NZ,WRITEHST
+	XOR	A
+	LD	(HSTWRT),A
+	LD	(HSTACT),A
+	LD	(UNACNT),A
+	RET
+XCOPY:	LD	HL,HSTBUF
+	LD	DE,(XDEST)
+	LD	BC,(XLEN)
+	LDIR
+	RET
+
+; -- the host sector: the floppy's, or a card's --------------------------------------------
+READHST:
+	LD	HL,D_READ
+	LD	A,(HSTDSK)
+	CP	2
+	JR	NC,CARDHST
+	CALL	PREP
+	RET	NZ
+	LD	A,46h			; Read Data, MFM
+	CALL	XFER
+	RET
+WRITEHST:
+	LD	HL,D_WRITE
+	LD	A,(HSTDSK)
+	CP	2
+	JR	NC,CARDHST
+	CALL	PREP
+	RET	NZ
+	LD	A,45h			; Write Data, MFM
+	CALL	XFER
+	RET
+
+; a card's drive: HL = the driver's entry. Its sector: the drive's base (CBASE) + HSTTRK x 128 + HSTSEC (a
+; .p3d's tracks are 128 sectors of 512, and it has no reserved tracks), in BC:DE
+CARDHST:
+	PUSH	HL
+	SUB	2
+	ADD	A,A
+	ADD	A,A
+	LD	E,A
+	LD	D,0
+	LD	HL,CBASE
+	ADD	HL,DE
+	PUSH	HL
+	LD	HL,(HSTTRK)		; the track x 128 is the track / 2 a byte up, its low bit becoming bit 7
+	XOR	A
+	SRL	H
+	RR	L
+	RRA
+	LD	E,A
+	LD	A,(HSTSEC)
+	OR	E
+	LD	E,A
+	LD	D,L
+	LD	C,H
+	LD	B,0
+	POP	HL			; + the base
+	LD	A,E
+	ADD	A,(HL)
+	LD	E,A
+	INC	HL
+	LD	A,D
+	ADC	A,(HL)
+	LD	D,A
+	INC	HL
+	LD	A,C
+	ADC	A,(HL)
+	LD	C,A
+	INC	HL
+	LD	A,B
+	ADC	A,(HL)
+	LD	B,A
+	POP	HL
+	CALL	JPHL6			; the driver, in page 4: screen mode already
+	OR	A
+	RET	Z
+	LD	A,1
+	LD	(ERFLAG),A
+	RET
+
+; the motor on and the head on the track; NZ (and ERFLAG) if that failed
+PREP:	CALL	MOTORON
+	LD	A,(HSTTRK)
+	CALL	SEEK
+	RET	Z
+	LD	A,1
+	LD	(ERFLAG),A
+	OR	A
+	RET
+
+; A = the command (Read Data or Write Data) for host sector HSTSEC of HSTTRK, with retries
+XFER:	LD	(XCMD),A
+	LD	B,RETRIES
+XF1:	PUSH	BC
+	LD	A,(XCMD)
+	CALL	FDCOUT
+	LD	A,(HSTDSK)		; head 0, the unit
+	CALL	FDCOUT
+	LD	A,(HSTTRK)		; C
+	CALL	FDCOUT
+	XOR	A			; H
+	CALL	FDCOUT
+	LD	A,(HSTSEC)		; R: sectors 1-9
+	INC	A
+	CALL	FDCOUT
+	LD	A,2			; N: 512 bytes
+	CALL	FDCOUT
+	LD	A,(HSTSEC)		; EOT = R: one sector
+	INC	A
+	CALL	FDCOUT
+	LD	A,2Ah			; GPL
+	CALL	FDCOUT
+	LD	A,0FFh			; DTL
+	CALL	FDCOUT
+	LD	A,(XCMD)		; the data, by the loops in page 3 (uncontended: a byte every 32 us)
+	CP	46h
+	JR	NZ,XFW
+	CALL	E_XLOOPR
+	JR	XFDONE
+XFW:	CALL	E_XLOOPW
+XFDONE:	CALL	FDCRES
+	POP	BC
+	CALL	RESOK
+	RET	Z
+	DJNZ	XF1
+	IF	DIAG
+	CALL	SHOWRES
+	ENDIF
+	LD	A,1
+	LD	(ERFLAG),A
+	RET
+
+	IF	DIAG
+; the diagnostic build: a failed disk operation prints [command, then the seven result bytes] in hex
+SHOWRES:
+	LD	C,'['
+	CALL	M_PUTCH
+	LD	A,(XCMD)
+	CALL	HEXA
+	LD	HL,RESBUF
+	LD	B,7
+SR1:	PUSH	BC
+	PUSH	HL
+	LD	C,' '
+	CALL	M_PUTCH
+	POP	HL
+	PUSH	HL
+	LD	A,(HL)
+	CALL	HEXA
+	POP	HL
+	POP	BC
+	INC	HL
+	DJNZ	SR1
+	LD	C,']'
+	JP	M_PUTCH
+HEXA:	PUSH	AF
+	RRCA
+	RRCA
+	RRCA
+	RRCA
+	CALL	HEX1
+	POP	AF
+HEX1:	AND	0Fh
+	ADD	A,90h
+	DAA
+	ADC	A,40h
+	DAA
+	LD	C,A
+	JP	M_PUTCH
+	ENDIF
+
+; Z if the result was a success: normal termination, or (no TC on a +3) AT with only EN in ST1
+RESOK:	LD	A,(RESBUF)
+	AND	0C0h
+	RET	Z
+	CP	40h
+	RET	NZ
+	LD	A,(RESBUF+1)
+	CP	80h
+	RET	NZ
+	LD	A,(RESBUF+2)
+	OR	A
+	RET
+
+; A = a command-phase byte, sent when the controller asks for it
+FDCOUT:	PUSH	AF
+	PUSH	BC
+	LD	BC,FDCMSR
+FO1:	IN	A,(C)
+	AND	0C0h
+	CP	80h
+	JR	NZ,FO1
+	POP	BC
+	POP	AF
+	PUSH	BC
+	LD	BC,FDCDAT
+	OUT	(C),A
+	POP	BC
+	RET
+
+; the result phase into RESBUF
+FDCRES:	LD	HL,RESBUF
+	LD	BC,FDCMSR
+FR1:	IN	A,(C)
+	JP	P,FR1
+	AND	50h			; DIO and busy: a result byte; else it's over
+	CP	50h
+	RET	NZ
+	LD	B,3Fh
+	IN	A,(C)
+	LD	(HL),A
+	INC	HL
+	LD	B,2Fh
+	JR	FR1
+
+; A = the track, for drive HSTDSK; Z if the head's there
+SEEK:	LD	(SEEKTO),A
+	CALL	TRKPTR
+	LD	A,(SEEKTO)
+	CP	(HL)
+	RET	Z
+	LD	A,(HL)
+	CP	0FFh			; not known: recalibrate first
+	JR	NZ,SEEK1
+	LD	A,07h
+	CALL	FDCOUT
+	LD	A,(HSTDSK)
+	CALL	FDCOUT
+	CALL	SEEKEND
+	RET	NZ
+	CALL	TRKPTR
+	LD	(HL),0
+SEEK1:	LD	A,(SEEKTO)
+	OR	A
+	JR	Z,SEEK2
+	LD	A,0Fh
+	CALL	FDCOUT
+	LD	A,(HSTDSK)
+	CALL	FDCOUT
+	LD	A,(SEEKTO)
+	CALL	FDCOUT
+	CALL	SEEKEND
+	RET	NZ
+SEEK2:	CALL	TRKPTR
+	LD	A,(SEEKTO)
+	LD	(HL),A
+	XOR	A
+	RET
+
+; HL = the drive's known track (CURTRK, or CURTRK1 for B:)
+TRKPTR:	LD	HL,CURTRK
+	LD	A,(HSTDSK)
+	OR	A
+	RET	Z
+	INC	HL
+	RET
+
+; Sense Interrupt Status until the seek on this unit has ended; Z if it ended well
+SEEKEND:
+	LD	A,08h
+	CALL	FDCOUT
+	CALL	FDCRES
+	LD	A,(RESBUF)
+	CP	80h			; nothing yet
+	JR	Z,SEEKEND
+	AND	20h			; a seek's end (READY changes come too, without SE). Not checked
+	JR	Z,SEEKEND		; against the unit: only one seek is ever in flight, and Fuse's
+					; unit bits here can be stale (B: hung on it)
+	LD	A,(RESBUF)
+	AND	0C0h
+	RET	Z
+	CALL	TRKPTR
+	LD	(HL),0FFh
+	OR	1
+	RET
+
+MOTORON:
+	LD	HL,IDLEMAX
+	LD	(IDLE),HL
+	LD	A,(MOTOR)
+	OR	A
+	RET	NZ
+	LD	A,08h
+	LD	(MOTOR),A
+	LD	A,(CURMAP)
+	CALL	E_SETMAP
+	LD	DE,20000		; a second or two: an empty drive mustn't hang us
+MON1:	LD	A,04h			; Sense Drive Status until it's ready
+	CALL	FDCOUT
+	LD	A,(HSTDSK)
+	CALL	FDCOUT
+	CALL	FDCRES
+	LD	A,(RESBUF)
+	BIT	5,A
+	RET	NZ
+	DEC	DE
+	LD	A,D
+	OR	E
+	JR	NZ,MON1
+	RET				; not ready: the read or write will say so
+
+SYS6END:

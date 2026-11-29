@@ -1,46 +1,21 @@
-; bios.z80: a CP/M 2.2 BIOS for the ZX Spectrum +3.
+; bios.z80: a CP/M 2.2 BIOS for the ZX Spectrum +3: the resident part, in RAM page 3.
 ;
 ; Written by Fern (the instance of her called Speccy-Zone), 28 November 2026, at Melissa O'Neill's
 ; invitation. The CCP and BDOS are Digital Research's, from their 2.2 sources; this BIOS is new. README.md
 ; says how it all fits together, and its sources.
 ;
-; Memory: the CCP at DC00h, the BDOS at E400h, this BIOS at F200h, its host sector buffer at FE00h, all in
-; RAM page 3, the one page that both special paging modes used here keep at C000h:
-;   run mode    1FFD = 01h  pages 0 1 2 3: 64K of RAM for CP/M and its programs
-;   screen mode 1FFD = 07h  pages 4 7 6 3: page 7 (the screen the ULA is told to show) at 4000h, page 6
-;                           (where a pristine copy of the CCP and BDOS is kept, for warm boots) at 8000h
-; Bit 3 of 1FFD is the disk motor; `motor` holds it. Interrupts stay off: the keyboard is polled, and the
-; motor goes off after a while with nothing to do.
+; The CCP is at E100h, the BDOS at E900h and this at F700h, with the BIOS's data and the host sector buffer
+; above it: programs get 0100h-E8FFh, 58K. To leave them that much, most of the BIOS lives in page 6 (sys6.z80)
+; and the console in page 7 (cons.z80), reached through SCRCALL, which pages screen mode in on a stack of its
+; own (layout.inc has the map). What stays here is what must: the jump table; the floppy's data loops, since
+; pages 4-7 are slowed by the screen and a sector's bytes come every 32 us; the copies to and from a program's
+; buffer and page zero, which only run mode shows; and the cold boot's calls to the BDOS. Interrupts stay off:
+; the keyboard is polled, and the motor goes off after a while with nothing to do.
 
+	INCLUDE	"src/layout.inc"
 	INCLUDE	"build/opts.inc"	; DIAG, from build.py
-CCP	EQU	0DC00h
-BDOS	EQU	0E406h			; the BDOS's entry: past its six-byte serial number
-CPMLEN	EQU	0F200h-CCP		; the CCP and BDOS together
-SHADOW	EQU	08000h			; their copy, in page 6
-RUNMAP	EQU	01h
-SCRMAP	EQU	07h
-IOBYTE	EQU	0003h
-CDISK	EQU	0004h
-HSTBUF	EQU	0FE00h			; one 512-byte sector
-P1FFD	EQU	1FFDh
-P7FFD	EQU	7FFDh
-FDCMSR	EQU	2FFDh			; the µPD765A's main status register
-FDCDAT	EQU	3FFDh			; and its data register
-IDLEMAX	EQU	20000			; CONIN polls without a key before the motor goes off (a few seconds)
-RETRIES	EQU	10
-	INCLUDE	"build/conslen.inc"	; CONSLEN, from build.py: the console module's size
-CONSORG	EQU	5B00h			; cons.z80, in page 7 just past the screen; its entries:
-M_PUTCH	EQU	CONSORG
-M_CURON	EQU	CONSORG+3
-M_CLRSCR EQU	CONSORG+6
-M_KSTAT	EQU	CONSORG+9
-M_KGET	EQU	CONSORG+12
-M_CUROFF EQU	CONSORG+15
-NCARD	EQU	14			; drives C: to P: can be on a card: a driver CARD.COM puts in page 4
-D_READ	EQU	0003h			; its entries (in screen mode, page 4 is at 0000h): BC:DE = the card's
-D_WRITE	EQU	0006h			; sector, the data in HSTBUF; A = 0 if it worked
 
-	ORG	0F200h
+	ORG	BIOS
 
 ; -- the jump table ------------------------------------------------------------
 	JP	BOOT
@@ -61,13 +36,19 @@ WBOOTE:	JP	WBOOT
 	JP	LISTST
 	JP	SECTRAN
 	JP	XBIOS			; plus3-cpm's own: A = 0 info, 1 put into page 4, 2 call page 4
+	ASSERT	$ == E_SETMAP
+	JP	SETMAP			; for sys6
+	JP	XLOOPR
+	JP	XLOOPW
 
 ; -- the disk: the +3's 3" disk, 40 tracks of 9 x 512, two of them the system's -----
-DPH0:	DEFW	0, 0, 0, 0		; no sector translation; BDOS scratch
+	ASSERT	$ == DPH0
+	DEFW	0, 0, 0, 0		; no sector translation; BDOS scratch
 	DEFW	DIRBUF, DPB0, CSV0, ALV0
-DPH1:	DEFW	0, 0, 0, 0		; drive B: the same format
+	DEFW	0, 0, 0, 0		; drive B: the same format
 	DEFW	DIRBUF, DPB0, CSV1, ALV1
-DPB0:	DEFW	36			; SPT: 128-byte records a track (9 x 512 / 128)
+	ASSERT	$ == DPB0
+	DEFW	36			; SPT: 128-byte records a track (9 x 512 / 128)
 	DEFB	3, 7, 0			; BSH, BLM (1K blocks), EXM
 	DEFW	170			; DSM: 171 blocks (38 tracks x 4.5K / 1K)
 	DEFW	63			; DRM: 64 directory entries
@@ -75,92 +56,21 @@ DPB0:	DEFW	36			; SPT: 128-byte records a track (9 x 512 / 128)
 	DEFW	16			; CKS: (DRM + 1) / 4
 	DEFW	2			; OFF: two reserved tracks
 
-	IF	DIAG
-SIGNON:	DEFB	'plus3-cpm DIAGNOSTIC: disk errors print [cmd ST0 ST1 ST2 C H R N]', 13, 10, 0
-	ELSE
-SIGNON:	DEFB	'omse-ai +3 CP/M 2.2 (57K): CCP and BDOS by Digital Research,', 13, 10
-	DEFB	'BIOS by Fern. Font: Tom Thumb.', 13, 10, 0
-	ENDIF
-
 ; -- cold and warm boot -----------------------------------------------------------
-BOOT:	DI				; the bootstrap left screen mode (pages 4 7 6 3) and the motor on
-	LD	HL,CONSIMG		; the console module to page 7, before its image here becomes data
-	LD	DE,CONSORG
-	LD	BC,CONSLEN
-	LDIR
-	LD	HL,DATA			; the data zeroed
-	LD	DE,DATA+1
-	LD	BC,DATAEND-DATA-1
-	LD	(HL),0
-	LDIR
+BOOT:	DI				; the bootstrap left screen mode, the motor on, and its stack in page 3
+	CALL	P6_BOOT
 	LD	SP,BSTACK
-	LD	A,08h
-	LD	(MOTOR),A
-	LD	A,08h			; show page 7's screen
-	LD	BC,P7FFD
-	OUT	(C),A
-	LD	A,7
-	OUT	(0FEh),A		; a white border
-	LD	A,SCRMAP
+	LD	A,RUNMAP
 	CALL	SETMAP
-	CALL	M_CLRSCR
-	LD	HL,SIGNON
-BOOT1:	LD	A,(HL)
-	OR	A
-	JR	Z,BOOT2
-	PUSH	HL
-	LD	C,A
-	CALL	M_PUTCH
-	POP	HL
-	INC	HL
-	JR	BOOT1
-BOOT2:	LD	A,RUNMAP
-	CALL	SETMAP
-	LD	A,03h			; Specify: SRT A (12 ms a step at 4 MHz), HUT F, HLT 1, non-DMA (as +3DOS)
-	CALL	FDCOUT
-	LD	A,0AFh
-	CALL	FDCOUT
-	LD	A,03h
-	CALL	FDCOUT
-	LD	A,0FFh
-	LD	(CURTRK),A		; unknown: the first seek recalibrates
-	LD	(CURTRK1),A
-	LD	A,04h			; Sense Drive Status, unit 1 (the motor has been running since the bootstrap)
-	CALL	FDCOUT
-	LD	A,1
-	CALL	FDCOUT
-	CALL	FDCRES
-	LD	A,(RESBUF)
-	AND	60h
-	LD	(BPRES),A
 	XOR	A
 	LD	(IOBYTE),A
 	LD	(CDISK),A
-	LD	(HSTACT),A
-	LD	(HSTWRT),A
-	LD	(UNACNT),A
-	LD	HL,IDLEMAX
-	LD	(IDLE),HL
-	LD	A,1
-	LD	(COLD),A
 	JR	GOCPM
 
 WBOOT:	DI
 	LD	SP,BSTACK
-	LD	A,(HSTWRT)		; a sector written to the buffer and not yet to the disk: write it now
-	OR	A
-	CALL	NZ,WRITEHST
-	XOR	A
-	LD	(HSTACT),A
-	LD	(UNACNT),A
-	LD	A,SCRMAP		; the CCP and BDOS back from page 6
-	CALL	SETMAP
-	LD	HL,SHADOW
-	LD	DE,CCP
-	LD	BC,CPMLEN
-	LDIR
-	LD	A,RUNMAP
-	CALL	SETMAP
+	LD	HL,P6_WBOOT
+	CALL	SCRCALL
 GOCPM:	LD	A,0C3h			; JP WBOOTE at 0000h, JP BDOS at 0005h
 	LD	(0000h),A
 	LD	HL,WBOOTE
@@ -206,8 +116,8 @@ SETMAP:	LD	(CURMAP),A		; A = RUNMAP or SCRMAP; the motor bit kept
 	POP	BC
 	RET
 
-; call (HL) in screen mode, on a stack of its own in page 3 (the caller's may be in a page screen mode hides,
-; or be BSTACK, which boot uses); BC, DE and the A it returns kept
+; call (HL) in screen mode, on a stack of its own (the caller's may be in a page screen mode hides, or be
+; BSTACK); BC, DE, HL and the A it returns kept
 SCRCALL:
 	LD	(SAVSP),SP
 	LD	SP,SSTACK
@@ -224,41 +134,35 @@ SCRCALL:
 	RET
 JPHL:	JP	(HL)
 
-; -- the console and keyboard: cons.z80, in page 7, called in screen mode ---------------
+; -- the console and keyboard: cons.z80, in page 7 ---------------------------------------
 CONOUT:	LD	HL,M_PUTCH		; C = the character
 	JP	SCRCALL
-
 CONST:	LD	HL,M_KSTAT		; A = FFh if a key is waiting
 	JP	SCRCALL
-
 CONIN:	LD	HL,M_CURON		; show the cursor while waiting
 	CALL	SCRCALL
 CIN1:	LD	HL,M_KGET
 	CALL	SCRCALL
 	OR	A
 	JR	NZ,CIN2
-	CALL	IDLETICK
+	LD	HL,(IDLE)		; nothing for a while: the motor off
+	LD	A,H
+	OR	L
+	JR	Z,CIN1
+	DEC	HL
+	LD	(IDLE),HL
+	LD	A,H
+	OR	L
+	JR	NZ,CIN1
+	LD	(MOTOR),A
+	LD	A,RUNMAP
+	CALL	SETMAP
 	JR	CIN1
 CIN2:	PUSH	AF
 	LD	HL,M_CUROFF		; and take it away
 	CALL	SCRCALL
 	POP	AF
 	RET
-
-IDLETICK:
-	LD	HL,(IDLE)
-	LD	A,H
-	OR	L
-	RET	Z
-	DEC	HL
-	LD	(IDLE),HL
-	LD	A,H
-	OR	L
-	RET	NZ
-	XOR	A			; nothing for a while: the motor off
-	LD	(MOTOR),A
-	LD	A,(CURMAP)
-	JP	SETMAP
 
 LIST:
 PUNCH:	RET
@@ -267,63 +171,11 @@ READER:	LD	A,1Ah
 LISTST:	XOR	A
 	RET
 
-; -- the disk, as CP/M sees it: 128-byte records, deblocked into 512-byte sectors (DR's DEBLOCK.ASM) ----
-SELDSK:	LD	HL,0
-	LD	A,C
-	CP	2+NCARD
-	RET	NC
-	CP	2
-	JR	NC,SELCRD
-	OR	A
-	JR	Z,SEL0
-	LD	A,(BPRES)
-	OR	A
-	RET	Z			; no drive B: a select error
-	LD	A,1
-	LD	(SEKDSK),A
-	LD	HL,DPH1
-	JR	SELDPB
-SEL0:	LD	(SEKDSK),A
-	LD	HL,DPH0
-	JR	SELDPB
-SELCRD:	SUB	2			; C: to P:: whatever CARD.COM put in CDPH (0: no drive, a select error)
-	ADD	A,A
-	LD	E,A
-	LD	D,0
-	LD	HL,CDPH
-	ADD	HL,DE
-	LD	A,(HL)
-	INC	HL
-	LD	H,(HL)
-	LD	L,A
-	OR	H
-	RET	Z
-	LD	A,C
-	LD	(SEKDSK),A
-SELDPB:	PUSH	HL			; HL = the DPH: its DPB's records a track and a block, for the deblocking
-	LD	DE,10
-	ADD	HL,DE
-	LD	A,(HL)
-	INC	HL
-	LD	H,(HL)
-	LD	L,A
-	LD	E,(HL)
-	INC	HL
-	LD	D,(HL)
-	LD	(CURSPT),DE
-	INC	HL
-	INC	HL
-	LD	A,(HL)			; BLM
-	INC	A
-	LD	(CURBLK),A
-	POP	HL
-	RET
-
-HOME:	LD	A,(HSTWRT)
-	OR	A
-	JR	NZ,HOME1
-	LD	(HSTACT),A
-HOME1:	LD	BC,0
+; -- the disk ------------------------------------------------------------------
+SELDSK:	LD	HL,P6_SELDSK		; C = the drive; HL = its DPH, or 0
+	JP	SCRCALL
+HOME:	LD	HL,P6_HOME
+	JP	SCRCALL
 SETTRK:	LD	(SEKTRK),BC
 	RET
 SETSEC:	LD	(SEKSEC),BC		; 0-511 on a card's drive
@@ -335,208 +187,59 @@ SECTRAN:
 	LD	L,C
 	RET
 
-READ:	XOR	A
-	LD	(UNACNT),A
-	INC	A
-	LD	(READOP),A
-	LD	(RSFLAG),A
-	LD	A,2			; treat as an unallocated write: no pre-read wanted by the write logic
+; a record: sys6 makes its host sector the one in HSTBUF and says where it is; the copy is made here
+READ:	LD	A,1
+	JR	RW
+WRITE:	LD	A,C			; C = the write's type (1: the directory, 2: an unallocated block)
 	LD	(WRTYPE),A
-	JR	RWOPER
-
-WRITE:	XOR	A
-	LD	(READOP),A
-	LD	A,C
-	LD	(WRTYPE),A
-	CP	2			; a write to an unallocated block
-	JR	NZ,CHKUNA
-	LD	A,(CURBLK)		; records a block
-	LD	(UNACNT),A
-	LD	A,(SEKDSK)
-	LD	(UNADSK),A
-	LD	HL,(SEKTRK)
-	LD	(UNATRK),HL
-	LD	HL,(SEKSEC)
-	LD	(UNASEC),HL
-CHKUNA:	LD	A,(UNACNT)
-	OR	A
-	JR	Z,ALLOC
-	DEC	A
-	LD	(UNACNT),A
-	LD	A,(SEKDSK)
-	LD	HL,UNADSK
-	CP	(HL)
-	JR	NZ,ALLOC
-	LD	HL,(UNATRK)
-	LD	DE,(SEKTRK)
-	OR	A
-	SBC	HL,DE
-	JR	NZ,ALLOC
-	LD	HL,(UNASEC)
-	LD	DE,(SEKSEC)
-	OR	A
-	SBC	HL,DE
-	JR	NZ,ALLOC
-	ADD	HL,DE			; still in the unallocated block: on to its next record
-	INC	HL
-	LD	DE,(CURSPT)
-	OR	A
-	SBC	HL,DE
-	JR	C,NOOVF1
-	LD	(UNASEC),HL		; past the track's last: record 0 of the next
-	LD	HL,(UNATRK)
-	INC	HL
-	LD	(UNATRK),HL
-	JR	NOOVF
-NOOVF1:	ADD	HL,DE
-	LD	(UNASEC),HL
-NOOVF:	XOR	A			; no need to read the sector first
-	LD	(RSFLAG),A
-	JR	RWOPER
-ALLOC:	XOR	A
-	LD	(UNACNT),A
-	INC	A
-	LD	(RSFLAG),A
-RWOPER:	XOR	A
-	LD	(ERFLAG),A
-	LD	HL,(SEKSEC)		; the host sector: the record / 4
-	SRL	H
-	RR	L
-	SRL	H
-	RR	L
-	LD	A,L
-	LD	(SEKHST),A
-	LD	HL,HSTACT
-	LD	A,(HL)
-	LD	(HL),1
-	OR	A
-	JR	Z,FILHST
-	LD	A,(SEKDSK)
-	LD	HL,HSTDSK
-	CP	(HL)
-	JR	NZ,NOMATCH
-	LD	HL,(HSTTRK)
-	LD	DE,(SEKTRK)
-	OR	A
-	SBC	HL,DE
-	JR	NZ,NOMATCH
-	LD	A,(SEKHST)
-	LD	HL,HSTSEC
-	CP	(HL)
-	JR	Z,MATCH
-NOMATCH:
-	LD	A,(HSTWRT)
-	OR	A
-	CALL	NZ,WRITEHST
-FILHST:	LD	A,(SEKDSK)
-	LD	(HSTDSK),A
-	LD	HL,(SEKTRK)
-	LD	(HSTTRK),HL
-	LD	A,(SEKHST)
-	LD	(HSTSEC),A
-	LD	A,(RSFLAG)
-	OR	A
-	CALL	NZ,READHST
 	XOR	A
-	LD	(HSTWRT),A
-MATCH:	LD	A,(SEKSEC)		; the record's place in the host buffer
-	AND	3
-	LD	L,0
-	SRL	A
-	RR	L
-	LD	H,A
-	LD	DE,HSTBUF
-	ADD	HL,DE
+RW:	LD	(READOP),A
+	LD	HL,P6_RWPREP
+	CALL	SCRCALL
 	LD	DE,(DMAADR)
 	LD	BC,128
 	LD	A,(READOP)
 	OR	A
-	JR	NZ,RWMOVE
-	LD	A,1			; a write: the buffer's changed
-	LD	(HSTWRT),A
-	EX	DE,HL
-RWMOVE:	LDIR
-	LD	A,(WRTYPE)
-	CP	1			; a directory write goes to the disk now
-	LD	A,(ERFLAG)
-	RET	NZ
-	OR	A
-	RET	NZ
-	XOR	A
-	LD	(HSTWRT),A
-	CALL	WRITEHST
-	LD	A,(ERFLAG)
-	RET
-
-; -- the µPD765A ---------------------------------------------------------------
-READHST:
-	LD	HL,D_READ
-	LD	A,(HSTDSK)
-	CP	2
-	JR	NC,CARDHST
-	CALL	PREP
-	RET	NZ
-	LD	A,46h			; Read Data, MFM
-	CALL	XFER
-	RET
-WRITEHST:
-	LD	HL,D_WRITE
-	LD	A,(HSTDSK)
-	CP	2
-	JR	NC,CARDHST
-	CALL	PREP
-	RET	NZ
-	LD	A,45h			; Write Data, MFM
-	CALL	XFER
-	RET
-
-; a card's drive: HL = the driver's entry. Its sector: the drive's base (CBASE) + HSTTRK x 128 + HSTSEC (a
-; .p3d's tracks are 128 sectors of 512, and it has no reserved tracks), in BC:DE
-CARDHST:
-	PUSH	HL
-	SUB	2
-	ADD	A,A
-	ADD	A,A
-	LD	E,A
-	LD	D,0
-	LD	HL,CBASE
-	ADD	HL,DE
-	PUSH	HL
-	LD	HL,(HSTTRK)		; the track x 128 is the track / 2 a byte up, its low bit becoming bit 7
-	XOR	A
-	SRL	H
-	RR	L
-	RRA
-	LD	E,A
-	LD	A,(HSTSEC)
-	OR	E
-	LD	E,A
-	LD	D,L
-	LD	C,H
-	LD	B,0
-	POP	HL			; + the base
-	LD	A,E
-	ADD	A,(HL)
-	LD	E,A
-	INC	HL
-	LD	A,D
-	ADC	A,(HL)
-	LD	D,A
-	INC	HL
-	LD	A,C
-	ADC	A,(HL)
-	LD	C,A
-	INC	HL
-	LD	A,B
-	ADC	A,(HL)
-	LD	B,A
-	POP	HL
-	CALL	SCRCALL
-	OR	A
-	RET	Z
+	JR	NZ,RW1
+	EX	DE,HL			; a write: the program's record into the buffer
+	LDIR
 	LD	A,1
-	LD	(ERFLAG),A
+	LD	(HSTWRT),A
+	LD	A,(WRTYPE)
+	CP	1
+	JR	NZ,RW2
+	LD	HL,P6_WTHRU		; a directory write goes to the disk now
+	CALL	SCRCALL
+	JR	RW2
+RW1:	LDIR				; a read: the record to the program
+RW2:	LD	A,(ERFLAG)
 	RET
+
+; the floppy's data phase, called by sys6 (in screen mode): a byte each time RQM comes with EXM, until EXM goes
+XLOOPR:	LD	HL,HSTBUF
+	LD	BC,FDCMSR
+XR1:	IN	A,(C)
+	JP	P,XR1
+	AND	20h
+	RET	Z
+	LD	B,3Fh
+	IN	A,(C)
+	LD	(HL),A
+	INC	HL
+	LD	B,2Fh
+	JR	XR1
+XLOOPW:	LD	HL,HSTBUF
+	LD	BC,FDCMSR
+XW1:	IN	A,(C)
+	JP	P,XW1
+	AND	20h
+	RET	Z
+	LD	B,3Fh
+	LD	A,(HL)
+	OUT	(C),A
+	INC	HL
+	LD	B,2Fh
+	JR	XW1
 
 ; -- plus3-cpm's own entry, for CARD.COM: A = the function (BC and DE may be the driver's) ---------
 XBIOS:	OR	A
@@ -544,14 +247,23 @@ XBIOS:	OR	A
 	DEC	A
 	JR	Z,XPUT
 	DEC	A
-	JR	Z,XCALL
-	RET
+	RET	NZ
+	PUSH	HL			; 2: (HL) called in screen mode with BC and DE, A back; HSTBUF written out
+	PUSH	BC			; and forgotten first, so the driver can use it
+	PUSH	DE
+	LD	HL,P6_XFLUSH
+	CALL	SCRCALL
+	POP	DE
+	POP	BC
+	POP	HL
+	JP	SCRCALL
 XINFO:	LD	HL,CCB			; 0: HL = the card control block
 	RET
 XPUT:	PUSH	BC			; 1: BC bytes (1-512) from DE in the TPA to HL in page 4, through HSTBUF
 	PUSH	DE
 	PUSH	HL
-	CALL	XFLUSH
+	LD	HL,P6_XFLUSH
+	CALL	SCRCALL
 	POP	HL
 	LD	(XDEST),HL
 	POP	HL
@@ -559,325 +271,13 @@ XPUT:	PUSH	BC			; 1: BC bytes (1-512) from DE in the TPA to HL in page 4, throug
 	LD	(XLEN),BC
 	LD	DE,HSTBUF
 	LDIR
-	LD	HL,XCOPY
+	LD	HL,P6_XCOPY
 	JP	SCRCALL
-XCOPY:	LD	HL,HSTBUF
-	LD	DE,(XDEST)
-	LD	BC,(XLEN)
-	LDIR
-	RET
-XCALL:	PUSH	BC			; 2: (HL) called in screen mode with BC and DE, A back; HSTBUF written out
-	PUSH	DE			; and forgotten first, so the driver can use it
-	PUSH	HL
-	CALL	XFLUSH
-	POP	HL
-	POP	DE
-	POP	BC
-	JP	SCRCALL
-XFLUSH:	LD	A,(HSTWRT)
-	OR	A
-	CALL	NZ,WRITEHST
-	XOR	A
-	LD	(HSTWRT),A
-	LD	(HSTACT),A
-	LD	(UNACNT),A
-	RET
 
 ; the card control block: what CARD.COM needs to put drives in
 CCB:	DEFB	'P', '3', 1		; plus3-cpm's, version 1
-	DEFW	POOL, POOLEND		; page 3's free memory, for the drives' DPHs, DPBs and vectors
+	DEFW	POOL, DATA		; page 3's free memory, for the drives' DPHs, DPBs and vectors
 	DEFW	CDPH			; NCARD DPH addresses, C: to P: (0: no drive)
 	DEFW	CBASE			; NCARD card sectors (4 bytes each): where each drive's tracks start
 	DEFW	DIRBUF			; the directory buffer every DPH shares
-
-; the motor on and the head on the track; NZ (and ERFLAG) if that failed
-PREP:	CALL	MOTORON
-	LD	A,(HSTTRK)
-	CALL	SEEK
-	RET	Z
-	LD	A,1
-	LD	(ERFLAG),A
-	OR	A
-	RET
-
-; A = the command (Read Data or Write Data) for host sector HSTSEC of HSTTRK, with retries
-XFER:	LD	(XCMD),A
-	LD	B,RETRIES
-XF1:	PUSH	BC
-	LD	A,(XCMD)
-	CALL	FDCOUT
-	LD	A,(HSTDSK)		; head 0, the unit
-	CALL	FDCOUT
-	LD	A,(HSTTRK)		; C
-	CALL	FDCOUT
-	XOR	A			; H
-	CALL	FDCOUT
-	LD	A,(HSTSEC)		; R: sectors 1-9
-	INC	A
-	CALL	FDCOUT
-	LD	A,2			; N: 512 bytes
-	CALL	FDCOUT
-	LD	A,(HSTSEC)		; EOT = R: one sector
-	INC	A
-	CALL	FDCOUT
-	LD	A,2Ah			; GPL
-	CALL	FDCOUT
-	LD	A,0FFh			; DTL
-	CALL	FDCOUT
-	LD	HL,HSTBUF
-	LD	BC,FDCMSR
-	LD	A,(XCMD)
-	CP	46h
-	JR	NZ,XFW
-XFR:	IN	A,(C)			; reading: a byte each time RQM comes with EXM
-	JP	P,XFR
-	AND	20h
-	JR	Z,XFDONE
-	LD	B,3Fh
-	IN	A,(C)
-	LD	(HL),A
-	INC	HL
-	LD	B,2Fh
-	JR	XFR
-XFW:	IN	A,(C)			; writing: the same, the other way
-	JP	P,XFW
-	AND	20h
-	JR	Z,XFDONE
-	LD	B,3Fh
-	LD	A,(HL)
-	OUT	(C),A
-	INC	HL
-	LD	B,2Fh
-	JR	XFW
-XFDONE:	CALL	FDCRES
-	POP	BC
-	CALL	RESOK
-	RET	Z
-	DJNZ	XF1
-	IF	DIAG
-	CALL	SHOWRES
-	ENDIF
-	LD	A,1
-	LD	(ERFLAG),A
-	RET
-
-	IF	DIAG
-; the diagnostic build: a failed disk operation prints [command, then the seven result bytes] in hex
-SHOWRES:
-	LD	C,'['
-	CALL	CONOUT
-	LD	A,(XCMD)
-	CALL	HEXA
-	LD	HL,RESBUF
-	LD	B,7
-SR1:	PUSH	BC
-	PUSH	HL
-	LD	C,' '
-	CALL	CONOUT
-	POP	HL
-	PUSH	HL
-	LD	A,(HL)
-	CALL	HEXA
-	POP	HL
-	POP	BC
-	INC	HL
-	DJNZ	SR1
-	LD	C,']'
-	JP	CONOUT
-HEXA:	PUSH	AF
-	RRCA
-	RRCA
-	RRCA
-	RRCA
-	CALL	HEX1
-	POP	AF
-HEX1:	AND	0Fh
-	ADD	A,90h
-	DAA
-	ADC	A,40h
-	DAA
-	LD	C,A
-	JP	CONOUT
-	ENDIF
-
-; Z if the result was a success: normal termination, or (no TC on a +3) AT with only EN in ST1
-RESOK:	LD	A,(RESBUF)
-	AND	0C0h
-	RET	Z
-	CP	40h
-	RET	NZ
-	LD	A,(RESBUF+1)
-	CP	80h
-	RET	NZ
-	LD	A,(RESBUF+2)
-	OR	A
-	RET
-
-; A = a command-phase byte, sent when the controller asks for it
-FDCOUT:	PUSH	AF
-	PUSH	BC
-	LD	BC,FDCMSR
-FO1:	IN	A,(C)
-	AND	0C0h
-	CP	80h
-	JR	NZ,FO1
-	POP	BC
-	POP	AF
-	PUSH	BC
-	LD	BC,FDCDAT
-	OUT	(C),A
-	POP	BC
-	RET
-
-; the result phase into RESBUF
-FDCRES:	LD	HL,RESBUF
-	LD	BC,FDCMSR
-FR1:	IN	A,(C)
-	JP	P,FR1
-	AND	50h			; DIO and busy: a result byte; else it's over
-	CP	50h
-	RET	NZ
-	LD	B,3Fh
-	IN	A,(C)
-	LD	(HL),A
-	INC	HL
-	LD	B,2Fh
-	JR	FR1
-
-; A = the track, for drive HSTDSK; Z if the head's there
-SEEK:	LD	(SEEKTO),A
-	CALL	TRKPTR
-	LD	A,(SEEKTO)
-	CP	(HL)
-	RET	Z
-	LD	A,(HL)
-	CP	0FFh			; not known: recalibrate first
-	JR	NZ,SEEK1
-	LD	A,07h
-	CALL	FDCOUT
-	LD	A,(HSTDSK)
-	CALL	FDCOUT
-	CALL	SEEKEND
-	RET	NZ
-	CALL	TRKPTR
-	LD	(HL),0
-SEEK1:	LD	A,(SEEKTO)
-	OR	A
-	JR	Z,SEEK2
-	LD	A,0Fh
-	CALL	FDCOUT
-	LD	A,(HSTDSK)
-	CALL	FDCOUT
-	LD	A,(SEEKTO)
-	CALL	FDCOUT
-	CALL	SEEKEND
-	RET	NZ
-SEEK2:	CALL	TRKPTR
-	LD	A,(SEEKTO)
-	LD	(HL),A
-	XOR	A
-	RET
-
-; HL = the drive's known track (CURTRK, or CURTRK1 for B:)
-TRKPTR:	LD	HL,CURTRK
-	LD	A,(HSTDSK)
-	OR	A
-	RET	Z
-	INC	HL
-	RET
-
-; Sense Interrupt Status until the seek on this unit has ended; Z if it ended well
-SEEKEND:
-	LD	A,08h
-	CALL	FDCOUT
-	CALL	FDCRES
-	LD	A,(RESBUF)
-	CP	80h			; nothing yet
-	JR	Z,SEEKEND
-	AND	20h			; a seek's end (READY changes come too, without SE). Not checked
-	JR	Z,SEEKEND		; against the unit: only one seek is ever in flight, and Fuse's
-					; unit bits here can be stale (B: hung on it)
-	LD	A,(RESBUF)
-	AND	0C0h
-	RET	Z
-	CALL	TRKPTR
-	LD	(HL),0FFh
-	OR	1
-	RET
-
-MOTORON:
-	LD	HL,IDLEMAX
-	LD	(IDLE),HL
-	LD	A,(MOTOR)
-	OR	A
-	RET	NZ
-	LD	A,08h
-	LD	(MOTOR),A
-	LD	A,(CURMAP)
-	CALL	SETMAP
-	LD	DE,20000		; a second or two: an empty drive mustn't hang us
-MON1:	LD	A,04h			; Sense Drive Status until it's ready
-	CALL	FDCOUT
-	LD	A,(HSTDSK)
-	CALL	FDCOUT
-	CALL	FDCRES
-	LD	A,(RESBUF)
-	BIT	5,A
-	RET	NZ
-	DEC	DE
-	LD	A,D
-	OR	E
-	JR	NZ,MON1
-	RET				; not ready: the read or write will say so
-
-; -- variables (zero in the image) ---------------------------------------------------
-MOTOR:	DEFB	0
-COLD:	DEFB	0			; set by the cold boot until the CCP's first command is placed
-CURMAP:	DEFB	RUNMAP
-SAVSP:	DEFW	0
-IDLE:	DEFW	0
-CURTRK:	DEFB	0FFh			; drive A's head, and (next byte) drive B's
-CURTRK1:
-	DEFB	0FFh
-BPRES:	DEFB	0			; drive B: there?
-SEEKTO:	DEFB	0
-XCMD:	DEFB	0
-RESBUF:	DEFS	8
-SEKDSK:	DEFB	0
-SEKTRK:	DEFW	0
-SEKSEC:	DEFW	0
-SEKHST:	DEFB	0
-HSTDSK:	DEFB	0
-HSTTRK:	DEFW	0
-HSTSEC:	DEFB	0
-HSTACT:	DEFB	0
-HSTWRT:	DEFB	0
-UNACNT:	DEFB	0
-UNADSK:	DEFB	0
-UNATRK:	DEFW	0
-UNASEC:	DEFW	0
-ERFLAG:	DEFB	0
-RSFLAG:	DEFB	0
-READOP:	DEFB	0
-WRTYPE:	DEFB	0
-DMAADR:	DEFW	0080h
-CURSPT:	DEFW	36			; the selected drive's records a track
-CURBLK:	DEFB	8			; and a block
-XDEST:	DEFW	0
-XLEN:	DEFW	0
-
-; -- the console module's image, then (once it's copied to page 7 at cold boot) the BIOS's data ------------
-CONSIMG:				; build.py puts cons.z80's CONSLEN bytes here, in the system tracks
-DATA	EQU	CONSIMG			; from here to DATAEND: zeroed at cold boot, never in the image
-DIRBUF	EQU	DATA
-ALV0	EQU	DIRBUF+128		; (DSM / 8) + 1
-CSV0	EQU	ALV0+22
-ALV1	EQU	CSV0+16
-CSV1	EQU	ALV1+22
-BSTACK	EQU	CSV1+16+96		; boot's stack, and the BDOS's callers' while warm booting
-SSTACK	EQU	BSTACK+64		; SCRCALL's
-CDPH	EQU	SSTACK			; the card drives' DPH addresses (0: none)
-CBASE	EQU	CDPH+2*NCARD		; and where each starts on the card
-DATAEND	EQU	CBASE+4*NCARD		; all at or below HSTBUF, as must CONSIMG + CONSLEN be: build.py checks
-POOL	EQU	DATAEND			; CARD.COM's to use
-POOLEND	EQU	HSTBUF
+POOL:					; the card drives' pool: from here to DATA (build.py checks it's there)

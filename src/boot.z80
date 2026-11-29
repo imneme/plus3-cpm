@@ -3,9 +3,13 @@
 ; FE00h (the +3 manual, chapter 8 part 26). It's assembled for C000h: the first instructions use only
 ; absolute constants, to copy it there out of the way of the system it loads.
 ;
-; It reads track 0 sectors 2-9 and track 1 sectors 1-9 into DC00h-FDFFh (the CCP, BDOS and BIOS), copies
-; the CCP and BDOS to page 6 at 8000h for warm boots, and enters the BIOS's cold boot.
+; It reads track 0 sectors 2-9 and track 1 sectors 1-9 into page 6 at 8000h (layout.inc's SHADOW): the CCP
+; and BDOS, then the resident BIOS, sys6 and cons. It puts each where it lives (the CCP and BDOS to page 3,
+; leaving their copy here for warm boots) and enters the BIOS's cold boot.
 ; Speccy-Zone Fern, 28 November 2026.
+
+	INCLUDE	"src/layout.inc"
+	INCLUDE	"build/lens.inc"	; RESLEN, P6LEN, CONSLEN, from build.py
 
 	ORG	0C000h
 	; the disk specification, for +3DOS: +3 format, single sided, 40 tracks, 9 sectors of 512, two reserved
@@ -23,7 +27,7 @@ GO:	LD	SP,0C800h
 	LD	A,0Fh			; 1FFD: special mode 4763, motor on
 	LD	BC,1FFDh
 	OUT	(C),A
-	LD	HL,0DC00h
+	LD	HL,SHADOW
 	LD	DE,0002h		; D = track 0, E = sector 2
 	LD	A,17
 LOAD:	PUSH	AF
@@ -45,11 +49,21 @@ LOAD:	PUSH	AF
 LOAD1:	POP	AF
 	DEC	A
 	JR	NZ,LOAD
-	LD	HL,0DC00h		; the CCP and BDOS to page 6, for warm boots
-	LD	DE,08000h
-	LD	BC,1600h
+	LD	HL,SHADOW+CPMLEN	; the resident BIOS, sys6 and cons, each to its place
+	LD	DE,BIOS
+	LD	BC,RESLEN
 	LDIR
-	JP	0F200h
+	LD	DE,P6ORG
+	LD	BC,P6LEN
+	LDIR
+	LD	DE,CONSORG
+	LD	BC,CONSLEN
+	LDIR
+	LD	HL,SHADOW		; the CCP and BDOS to page 3; their copy stays here for warm boots
+	LD	DE,CCP
+	LD	BC,CPMLEN
+	LDIR
+	JP	BIOS
 
 FAIL:	LD	A,2			; a red border, for ever
 	OUT	(0FEh),A

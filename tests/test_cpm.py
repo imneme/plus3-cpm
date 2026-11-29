@@ -16,6 +16,7 @@ sys.path.insert(0, str(ROOT))
 sys.path.insert(0, str(ROOT / 'tools'))
 sys.path.insert(0, str(ROOT / 'tests'))
 import asm8080      # noqa: E402
+import p3dsk        # noqa: E402
 import build        # noqa: E402
 import cpmrun       # noqa: E402
 
@@ -39,6 +40,14 @@ def poll_com():
     return bytes([0x11, 0x16, 0x01, 0x0E, 0x09, 0xCD, 0x05, 0x00,      # LD DE,msg / LD C,9 / CALL 5
                   0x0E, 0x0B, 0xCD, 0x05, 0x00, 0xB7, 0x28, 0xF8,      # loop: LD C,11 / CALL 5 / OR A / JR Z,loop
                   0x0E, 0x01, 0xCD, 0x05, 0x00, 0xC9]) + b'Wait>$'    # LD C,1 / CALL 5 / RET
+
+
+def wt_com():
+    """Makes and closes WT.TXT (BDOS 22, 16), then waits at the keyboard (BDOS 1) without exiting, so no warm
+    boot writes anything out for it."""
+    return bytes([0x11, 0x16, 0x01, 0x0E, 0x16, 0xCD, 0x05, 0x00,      # LD DE,fcb / LD C,22 / CALL 5
+                  0x11, 0x16, 0x01, 0x0E, 0x10, 0xCD, 0x05, 0x00,      # LD DE,fcb / LD C,16 / CALL 5
+                  0x0E, 0x01, 0xCD, 0x05, 0x00, 0xC9]) + bytes([0]) + b'WT      TXT' + bytes(24)   # fcb: 0116h
 
 
 def cursor_com():
@@ -71,7 +80,9 @@ class OnAPlus3(unittest.TestCase):
         cursor.write_bytes(cursor_com())
         poll = Path(build.BUILD) / 'POLL.COM'
         poll.write_bytes(poll_com())
-        d, _ = build.disk([cursor, poll])
+        wt = Path(build.BUILD) / 'WT.COM'
+        wt.write_bytes(wt_com())
+        d, _ = build.disk([cursor, poll, wt])
         cls.free = d.free_k()
         cls.zx = cpmrun.boot(d.to_edsk())
 
@@ -143,6 +154,16 @@ class OnAPlus3(unittest.TestCase):
         cpmrun.type_line(self.zx, 'x', enter=False)
         self.until('A>#')
         self.assertIn('Wait>x', cpmrun.screen(self.zx))
+
+    def test_8_a_directory_write_goes_to_the_disk_at_once(self):
+        """DR's deblocking writes a directory sector through at once (in case the disk changes or the power goes),
+        not when the host buffer next moves: WT makes and closes a file and then waits, without a warm boot."""
+        cpmrun.type_line(self.zx, 'wt')
+        self.zx.run(400)
+        names = list(p3dsk.Disk.from_bytes(self.zx.disk_bytes()).files())
+        self.assertIn('WT.TXT', names)
+        cpmrun.type_line(self.zx, 'x', enter=False)
+        self.until('A>#')
 
     def test_4_pip_copies(self):
         self.run_command('pip copy.com=hello.com')

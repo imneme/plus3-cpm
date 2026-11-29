@@ -42,7 +42,11 @@ BDOS_AT = '\t\tjz initial2 ;go get another item\n'
 BDOS_PATCH = (BDOS_AT +
               '\t\tmvi a,1fh! cmp m ;plus3-cpm: 20h and up are CP/M 3\'s label and date stamps,\n'
               '\t\tjc initial2 ;not files (build.py --classic leaves this out)\n')
-CCP, BDOS, BIOS, HSTBUF = 0xDC00, 0xE400, 0xF200, 0xFE00
+LAYOUT = {m[0]: int(m[1], 16) for m in __import__('re').findall(r'^(\w+)\s+EQU\s+0?([0-9A-Fa-f]+)h\s',
+          (ROOT / 'src' / 'layout.inc').read_text(), __import__('re').M)}
+CCP, BIOS, HSTBUF, SHADOW, P6ORG, CONSORG = (LAYOUT[k] for k in ('CCP', 'BIOS', 'HSTBUF', 'SHADOW', 'P6ORG', 'CONSORG'))
+BDOS = CCP + 0x800
+TRACKS = 17 * 512                               # the system tracks: track 0 sectors 2-9 and track 1 sectors 1-9
 
 
 def assemble(src, out, sym=None):
@@ -86,26 +90,33 @@ def system(diag=False, classic=False):
             r = g[c]
             f.write('\tDEFB\t' + ','.join(f'0{r[k] << 4 | r[k + 1]:02X}h' for k in range(0, 8, 2)) + '\n')
     cons = assemble(ROOT / 'src' / 'cons.z80', BUILD / 'cons.bin')
-    (BUILD / 'conslen.inc').write_text(f'CONSLEN\tEQU\t{len(cons)}\n')
+    sys6 = assemble(ROOT / 'src' / 'sys6.z80', BUILD / 'sys6.bin')
     bios = assemble(ROOT / 'src' / 'bios.z80', BUILD / 'bios.bin', BUILD / 'bios.sym')
+    (BUILD / 'lens.inc').write_text(f'RESLEN\tEQU\t{len(bios)}\nP6LEN\tEQU\t{len(sys6)}\nCONSLEN\tEQU\t{len(cons)}\n')
     boot = assemble(ROOT / 'src' / 'boot.z80', BUILD / 'boot.bin')
     sym = symbols(BUILD / 'bios.sym')
-    if sym['CONSIMG'] != BIOS + len(bios):
-        sys.exit('the console module must follow the BIOS directly (CONSIMG is the BIOS\'s last label)')
-    if sym['CONSIMG'] + len(cons) > HSTBUF:
-        sys.exit(f'the BIOS and console module are {len(bios) + len(cons)} bytes: they run into the host buffer at '
-                 f'{HSTBUF:04X}h by {sym["CONSIMG"] + len(cons) - HSTBUF}')
-    if sym['DATAEND'] > HSTBUF:
-        sys.exit(f'the BIOS\'s data runs into the host buffer by {sym["DATAEND"] - HSTBUF}')
-    bios += cons
+    if sym['POOL'] != BIOS + len(bios):
+        sys.exit('the resident BIOS must end at POOL (its last label)')
+    pool = sym['DATA'] - sym['POOL']
+    if pool < 0:
+        sys.exit(f'the resident BIOS runs into its data by {-pool} bytes')
+    if P6ORG + len(sys6) > 0xC000:
+        sys.exit(f'sys6 runs past page 6 by {P6ORG + len(sys6) - 0xC000}')
+    if CONSORG + len(cons) > 0x8000:
+        sys.exit(f'cons runs past page 7 by {CONSORG + len(cons) - 0x8000}')
     if len(boot) > 512:
         sys.exit(f'the bootstrap is {len(boot)} bytes, over a sector')
     if max(ccp) >= BDOS or max(bdos) >= BIOS:
         sys.exit('the CCP or BDOS has outgrown its place')
-    image = bytearray(HSTBUF - CCP)
+    image = bytearray(BIOS - CCP)
     for a, v in list(ccp.items()) + list(bdos.items()):
         image[a - CCP] = v
-    image[BIOS - CCP:BIOS - CCP + len(bios)] = bios
+    image += bios + sys6 + cons
+    if len(image) > TRACKS or SHADOW + len(image) > P6ORG:
+        sys.exit(f'the system is {len(image)} bytes: over the system tracks\' {TRACKS} by {len(image) - TRACKS}')
+    global SPARE, POOLSIZE
+    SPARE, POOLSIZE = TRACKS - len(image), pool
+    image += bytes(TRACKS - len(image))
     return bytes(image), boot, len(bios)
 
 
@@ -144,8 +155,8 @@ def main():
     d, nbios = disk(args[1:], plain, diag, classic=classic)
     out.parent.mkdir(parents=True, exist_ok=True)
     out.write_bytes(d.to_edsk())
-    print(f'{out}: BIOS {nbios} bytes ({HSTBUF - BIOS - nbios} to spare); {d.free_k()}K free; '
-          f'{len(d.files())} files')
+    print(f'{out}: BIOS {nbios} bytes resident; system tracks {SPARE} bytes to spare; card pool {POOLSIZE} bytes; '
+          f'{d.free_k()}K free; {len(d.files())} files')
 
 
 if __name__ == '__main__':
